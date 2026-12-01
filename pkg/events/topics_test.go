@@ -23,7 +23,6 @@ func TestTopicName(t *testing.T) {
 		{eventsv1.Topic_TOPIC_MACHINERY_SERVICE_STATUS_EVENTS, "machinery.service-status.events"},
 		{eventsv1.Topic_TOPIC_MACHINERY_OPERATOR_EVENTS, "machinery.operator.events"},
 		{eventsv1.Topic_TOPIC_CHAT_EVENTS, "chat.events"},
-		{eventsv1.Topic_TOPIC_GEO_REGION_EVENTS, "geo.region.events"},
 		{eventsv1.Topic_TOPIC_RENT_EVENTS, "rent.events"},
 		{eventsv1.Topic_TOPIC_ORDER_EVENTS, "order.events"},
 	}
@@ -95,7 +94,7 @@ func TestDLQName_badGroup_panics(t *testing.T) {
 
 func TestValidTopicName(t *testing.T) {
 	valid := []string{
-		"user.events", "geo.region.events", "machinery.service-status.events",
+		"user.events", "order.events", "machinery.service-status.events",
 		"user.events.dlq.auth", "notification.events.retry.notification",
 	}
 	for _, s := range valid {
@@ -109,7 +108,7 @@ func TestValidTopicName(t *testing.T) {
 		"user_events",          // underscore
 		"user.events.dlq",      // dlq tier without group
 		"user.events.foo.auth", // unknown tier
-		"geo_region.events",    // underscore
+		"chat_events.events",   // underscore
 		"",                     // empty
 	}
 	for _, s := range invalid {
