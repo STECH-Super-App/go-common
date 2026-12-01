@@ -86,10 +86,13 @@ type Rule struct {
 	// route-registering method (GET POST PUT PATCH DELETE HEAD OPTIONS CONNECT
 	// TRACE Any Match Group Add RouteNotFound Static File — Echo's names, matched
 	// by method name on any receiver) when one of its path segments is a
-	// version, v<number> case-insensitively ("/v1/fetch", "/geo/v2"). "/v1x",
-	// "/:v1" and an absolute URL ("https://host/v1/x", a provider call through a
-	// Get method) are not route versions. A path built by concatenation or a
-	// constant is not seen: the rule is a net for the literal, not a proof.
+	// version, v<number> case-insensitively ("/v1/fetch", "/geo/v2"). An
+	// identifier naming a const declared in the same file with a string-literal
+	// value (const Prefix = "/seo/v1"; e.Group(Prefix)) is judged by that value.
+	// "/v1x", "/:v1" and an absolute URL ("https://host/v1/x", a provider call
+	// through a Get method) are not route versions. A path built by
+	// concatenation, a variable or a constant from another file is not seen: the
+	// rule is a net, not a proof.
 	RouteVersionSegment bool
 	// OnlyUnder, when set, restricts the rule to files whose root-relative path
 	// starts with one of the prefixes (slash-separated, "internal/kafka/"). Empty
@@ -412,7 +415,7 @@ func scanFile(fset *token.FileSet, file *ast.File, rel string, rules []Rule) []V
 		imports[name] = p
 	}
 
-	sc := &fileScan{fset: fset, rel: rel, rules: rules, imports: imports}
+	sc := &fileScan{fset: fset, rel: rel, rules: rules, imports: imports, consts: stringConsts(file)}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CompositeLit:
@@ -437,7 +440,37 @@ type fileScan struct {
 	rel     string
 	rules   []Rule
 	imports map[string]string
+	consts  map[string]string // same-file const name -> string-literal value
 	out     []Violation
+}
+
+// stringConsts returns every const of the file, at any level, whose value is a
+// string literal. A local that shadows the name is not told apart: a route
+// prefix constant is not a name anyone reuses for something else.
+func stringConsts(file *ast.File) map[string]string {
+	out := map[string]string{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		gen, ok := n.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			return true
+		}
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range vs.Names {
+				if i >= len(vs.Values) {
+					continue
+				}
+				if v, ok := stringLiteral(vs.Values[i]); ok {
+					out[name.Name] = v
+				}
+			}
+		}
+		return true
+	})
+	return out
 }
 
 func (s *fileScan) add(rule string, pos token.Pos) {
@@ -482,9 +515,15 @@ func (s *fileScan) call(n *ast.CallExpr) {
 	}
 }
 
-// routePath: a route path literal with a version segment.
+// routePath: a route path with a version segment — a literal, or a same-file
+// string constant.
 func (s *fileScan) routePath(e ast.Expr) {
 	lit, ok := stringLiteral(e)
+	if !ok {
+		if id, isIdent := e.(*ast.Ident); isIdent {
+			lit, ok = s.consts[id.Name]
+		}
+	}
 	if !ok || !hasVersionSegment(lit) {
 		return
 	}

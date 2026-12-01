@@ -30,7 +30,7 @@ import (
 
 // Header carries the request's API version from api-gateway to a service, as
 // a decimal number ("1"). The gateway deletes a client's copy at the edge
-// (trustedheaders.GatewayAsserted) and always writes its own.
+// (trustedheaders.GatewayStated, part of StripAtEdge) and always writes its own.
 const Header = "X-Api-Version"
 
 // ReasonMissing answers a request that reached a Handler without a valid

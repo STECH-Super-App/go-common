@@ -178,18 +178,20 @@ func markedLines(t *testing.T, marker string) []int {
 	return out
 }
 
-// The two API-version rules (spec 2026-11-30 §5.5) find exactly the four marked
-// lines of the sample — and none of its lookalikes.
+// The two API-version rules (spec 2026-11-30 §5.5) find exactly the marked
+// lines of the sample (three routes, one through a same-file constant, and two
+// header reads) — and none of its lookalikes.
 func TestScan_APIVersionRules(t *testing.T) {
 	var want []string
 	for _, rule := range []string{"version segment in a route", "API version header read"} {
 		lines := markedLines(t, rule)
-		require.Len(t, lines, 2, rule)
+		require.NotEmpty(t, lines, rule)
 		for _, line := range lines {
 			want = append(want, fmt.Sprintf("violations.go:%d: %s", line, rule))
 		}
 	}
 	sort.Strings(want)
+	require.Len(t, want, 5)
 
 	vs, err := lintguards.Scan("testdata/violations",
 		[]lintguards.Rule{lintguards.APIVersionHeaderReads(), lintguards.VersionSegmentInRoutes()}, nil)
@@ -217,35 +219,38 @@ func TestScan_VersionSegmentInRoutes(t *testing.T) {
 		call string
 		hit  bool
 	}{
-		"GET":               {`e.GET("/v1/fetch", h)`, true},
-		"POST deep":         {`e.POST("/seo/v1/pages", h)`, true},
-		"PUT":               {`e.PUT("/v12/x", h)`, true},
-		"PATCH":             {`e.PATCH("/x/v3", h)`, true},
-		"DELETE":            {`e.DELETE("/v1/x", h)`, true},
-		"HEAD":              {`e.HEAD("/v1/x", h)`, true},
-		"OPTIONS":           {`e.OPTIONS("/v1/x", h)`, true},
-		"CONNECT":           {`e.CONNECT("/v1/x", h)`, true},
-		"TRACE":             {`e.TRACE("/v1/x", h)`, true},
-		"Any":               {`e.Any("/v1/*", h)`, true},
-		"Match":             {`e.Match([]string{"GET"}, "/v1/x", h)`, true},
-		"Group":             {`_ = e.Group("/geo/v2")`, true},
-		"Add":               {`e.Add("GET", "/v1/x", h)`, true},
-		"RouteNotFound":     {`e.RouteNotFound("/v1/*", h)`, true},
-		"Static":            {`e.Static("/v1/assets", "public")`, true},
-		"File":              {`e.File("/v1/robots.txt", "robots.txt")`, true},
-		"upper case V":      {`e.GET("/V1/x", h)`, true},
-		"no leading slash":  {`e.GET("v1/x", h)`, true},
-		"on a group":        {`e.Group("/api").GET("/v1/x", h)`, true},
-		"plain route":       {`e.GET("/vehicles", h)`, false},
-		"v1x":               {`e.GET("/v1x", h)`, false},
-		"version-like word": {`e.GET("/vehicles/v/x", h)`, false},
-		"parameter":         {`e.GET("/:v1", h)`, false},
-		"other call":        {`note("/v1/x")`, false},
-		"concatenation":     {`e.GET(prefix+"/x", h)`, false},
-		"non-route method":  {`note2.Render("/v1/x")`, false},
-		"empty":             {`e.GET("", h)`, false},
-		"root":              {`e.GET("/", h)`, false},
-		"absolute URL":      {`note2.Get("https://provider.example/v1/status")`, false},
+		"GET":                  {`e.GET("/v1/fetch", h)`, true},
+		"POST deep":            {`e.POST("/seo/v1/pages", h)`, true},
+		"PUT":                  {`e.PUT("/v12/x", h)`, true},
+		"PATCH":                {`e.PATCH("/x/v3", h)`, true},
+		"DELETE":               {`e.DELETE("/v1/x", h)`, true},
+		"HEAD":                 {`e.HEAD("/v1/x", h)`, true},
+		"OPTIONS":              {`e.OPTIONS("/v1/x", h)`, true},
+		"CONNECT":              {`e.CONNECT("/v1/x", h)`, true},
+		"TRACE":                {`e.TRACE("/v1/x", h)`, true},
+		"Any":                  {`e.Any("/v1/*", h)`, true},
+		"Match":                {`e.Match([]string{"GET"}, "/v1/x", h)`, true},
+		"Group":                {`_ = e.Group("/geo/v2")`, true},
+		"Add":                  {`e.Add("GET", "/v1/x", h)`, true},
+		"RouteNotFound":        {`e.RouteNotFound("/v1/*", h)`, true},
+		"Static":               {`e.Static("/v1/assets", "public")`, true},
+		"File":                 {`e.File("/v1/robots.txt", "robots.txt")`, true},
+		"upper case V":         {`e.GET("/V1/x", h)`, true},
+		"no leading slash":     {`e.GET("v1/x", h)`, true},
+		"on a group":           {`e.Group("/api").GET("/v1/x", h)`, true},
+		"plain route":          {`e.GET("/vehicles", h)`, false},
+		"v1x":                  {`e.GET("/v1x", h)`, false},
+		"version-like word":    {`e.GET("/vehicles/v/x", h)`, false},
+		"parameter":            {`e.GET("/:v1", h)`, false},
+		"other call":           {`note("/v1/x")`, false},
+		"same-file constant":   {`_ = e.Group(prefix)`, true},
+		"constant, no version": {`_ = e.Group(plainPrefix)`, false},
+		"a var, not a const":   {`_ = e.Group(varPrefix)`, false},
+		"concatenation":        {`e.GET(prefix+"/x", h)`, false},
+		"non-route method":     {`note2.Render("/v1/x")`, false},
+		"empty":                {`e.GET("", h)`, false},
+		"root":                 {`e.GET("/", h)`, false},
+		"absolute URL":         {`note2.Get("https://provider.example/v1/status")`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -254,6 +259,10 @@ func TestScan_VersionSegmentInRoutes(t *testing.T) {
 import "github.com/labstack/echo/v4"
 
 const prefix = "/v1"
+
+const plainPrefix = "/settings"
+
+var varPrefix = "/v1"
 
 type renderer struct{}
 
@@ -273,7 +282,7 @@ func register(e *echo.Echo, h echo.HandlerFunc) {
 			require.NoError(t, err)
 			if tc.hit {
 				require.Len(t, vs, 1)
-				assert.Equal(t, "internal/routes.go:18: version segment in a route", vs[0].String())
+				assert.Equal(t, "internal/routes.go:22: version segment in a route", vs[0].String())
 			} else {
 				assert.Empty(t, vs)
 			}

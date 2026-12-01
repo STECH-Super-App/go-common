@@ -12,6 +12,9 @@
 //
 //   - the gateway calls Strip (or ranges StripAtEdge) on every inbound request,
 //     before it writes its own values;
+//   - GatewayAsserted is identity proof, cleared again by the gateway's auth
+//     guard; GatewayStated (X-Api-Version) is written earlier in the gateway's
+//     chain and must survive it, so it is a list of its own;
 //   - the gateway's test sets every name in StripAtEdge on a request and asserts
 //     none survives, and asserts every header it sets is in the list;
 //   - this package's test reads pkg/auth and pkg/authz and fails when a new
@@ -36,10 +39,10 @@ import (
 )
 
 // GatewayAsserted returns the identity and authentication headers only
-// api-gateway may write: services read them as proof of who is calling. It also
-// carries X-Api-Version, the gateway's statement of which API version the
-// request asked for (spec 2026-11-30 §5.4): a client chooses its version by the
-// path, never by sending the header.
+// api-gateway may write: services read them as proof of who is calling. The
+// gateway's auth guard clears them on every request before it writes the ones a
+// verified token earns, so a header the gateway writes EARLIER in its chain
+// must not be here (see GatewayStated).
 func GatewayAsserted() []string {
 	return canonical(
 		auth.HeaderUserID,
@@ -57,8 +60,17 @@ func GatewayAsserted() []string {
 		authz.HeaderTenantMemberships,
 		authz.HeaderTenantReadonlyMemberships,
 		authz.HeaderTenantMembershipSince,
-		apiversion.Header,
 	)
+}
+
+// GatewayStated returns the headers api-gateway writes that are not identity
+// proof: the edge strips a client's copy, and no later gateway middleware clears
+// them. X-Api-Version is the gateway's statement of which API version the
+// request asked for (spec 2026-11-30 §5.4); its version gate writes it before
+// the auth guard runs, so it cannot live in GatewayAsserted, which that guard
+// deletes. A client chooses its version by the path, never by the header.
+func GatewayStated() []string {
+	return canonical(apiversion.Header)
 }
 
 // ClientAddress returns every header through which a caller can claim an
@@ -102,11 +114,11 @@ func Retired() []string {
 }
 
 // StripAtEdge is every header the gateway deletes from an inbound request: the
-// union of the four lists above, de-duplicated.
+// union of the five lists above, de-duplicated.
 func StripAtEdge() []string {
 	var out []string
 	seen := map[string]bool{}
-	for _, list := range [][]string{GatewayAsserted(), ClientAddress(), TraceContext(), Retired()} {
+	for _, list := range [][]string{GatewayAsserted(), GatewayStated(), ClientAddress(), TraceContext(), Retired()} {
 		for _, name := range list {
 			if !seen[name] {
 				seen[name] = true

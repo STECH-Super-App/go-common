@@ -137,9 +137,13 @@ func legacyHandler(d *events.Dispatcher) {
 
 // --- API versions (spec 2026-11-30 §5.5) ---
 
+// versionedPrefix is a same-file string constant: the route rule reads its value.
+const versionedPrefix = "/v2"
+
 func versionedRoutes(e *echo.Echo, h echo.HandlerFunc) {
-	e.GET("/v1/fetch", h) // lintguards: version segment in a route
-	_ = e.Group("/v2")    // lintguards: version segment in a route
+	e.GET("/v1/fetch", h)        // lintguards: version segment in a route
+	_ = e.Group("/v2")           // lintguards: version segment in a route
+	_ = e.Group(versionedPrefix) // lintguards: version segment in a route
 }
 
 func apiVersionHeader(r *http.Request) string {
@@ -171,4 +175,11 @@ func routeLookalikes(e *echo.Echo, h echo.HandlerFunc) {
 	_ = apiversion.Handler                // the helper is the way
 	_ = "X-Api-Version"                   // naming the header is not a read
 	_ = e.Group("/settings/app-versions") // a word containing "v", not a version
+}
+
+// plainPrefix is a same-file constant with no version segment.
+const plainPrefix = "/settings"
+
+func constLookalikes(e *echo.Echo) {
+	_ = e.Group(plainPrefix) // a constant without a version segment
 }
