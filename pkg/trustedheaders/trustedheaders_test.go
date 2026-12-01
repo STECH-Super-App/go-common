@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/STECH-Super-App/go-common/pkg/apiversion"
 	"github.com/STECH-Super-App/go-common/pkg/auth"
 	"github.com/STECH-Super-App/go-common/pkg/authz"
 	"github.com/STECH-Super-App/go-common/pkg/clientip"
@@ -54,6 +56,22 @@ func TestStripAtEdge_CarriesTheNamedHeaders(t *testing.T) {
 	assert.Subset(t, got, canon("X-Chat-Read-Context", "X-Team-Memberships"))
 	// Trace context is overwritten by the gateway's own root span.
 	assert.Subset(t, got, canon("traceparent", "tracestate"))
+}
+
+// X-Api-Version is the gateway's statement of which API version a request
+// asked for (spec 2026-11-30 §5.4): a client's own copy must never reach a
+// service, so it is gateway-asserted and stripped at the edge.
+func TestGatewayAsserted_IncludesAPIVersion(t *testing.T) {
+	name := http.CanonicalHeaderKey(apiversion.Header)
+	assert.Equal(t, "X-Api-Version", name)
+	assert.True(t, slices.Contains(trustedheaders.GatewayAsserted(), name))
+	assert.True(t, slices.Contains(trustedheaders.StripAtEdge(), name))
+
+	h := http.Header{}
+	h.Set(apiversion.Header, "2")
+	h["x-api-version"] = []string{"3"}
+	trustedheaders.Strip(h)
+	assert.Empty(t, h, "a client's X-Api-Version, in any case, is deleted")
 }
 
 func TestClientAddress_IncludesXOriginalForwardedFor(t *testing.T) {

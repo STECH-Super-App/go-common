@@ -162,6 +162,38 @@ func TestRequestLogger_WithUpstream(t *testing.T) {
 	assert.Equal(t, "order-service", fieldsOf(t, access[0])["upstream"])
 }
 
+// WithField is repeatable: each adds one string field to the access line,
+// resolved per request, and upstream stays where it was.
+func TestRequestLogger_WithFieldAddsEachField(t *testing.T) {
+	base, logs := observedLogger()
+
+	e := echo.New()
+	e.Use(middleware.RequestLogger(base,
+		middleware.WithUpstream(func(_ echo.Context) string { return "order-service" }),
+		middleware.WithField("api_version", func(c echo.Context) string { return c.Request().Header.Get("X-Test-Version") }),
+		middleware.WithField("edge", func(_ echo.Context) string { return "public" }),
+	))
+	e.GET("/order/*", func(c echo.Context) error { return c.String(http.StatusOK, "ok") })
+
+	req := httptest.NewRequest(http.MethodGet, "/order/requests", nil)
+	req.Header.Set("X-Test-Version", "2")
+	e.ServeHTTP(httptest.NewRecorder(), req)
+
+	access := logs.FilterMessage("http request").All()
+	require.Len(t, access, 1)
+	f := fieldsOf(t, access[0])
+	assert.Equal(t, "order-service", f["upstream"])
+	assert.Equal(t, "2", f["api_version"])
+	assert.Equal(t, "public", f["edge"])
+
+	keys := make([]string, 0, len(access[0].Context))
+	for _, field := range access[0].Context {
+		keys = append(keys, field.Key)
+	}
+	assert.Equal(t, []string{"route", "method", "status", "duration_ms", "upstream", "api_version", "edge"}, keys,
+		"the extra fields follow upstream, in the order they were given")
+}
+
 func TestRequestLogger_SkipsOperationalRoutes(t *testing.T) {
 	for _, path := range []string{"/metrics", "/health", "/livez", "/readyz"} {
 		t.Run(path, func(t *testing.T) {

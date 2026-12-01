@@ -29,13 +29,17 @@ package trustedheaders
 import (
 	"net/http"
 
+	"github.com/STECH-Super-App/go-common/pkg/apiversion"
 	"github.com/STECH-Super-App/go-common/pkg/auth"
 	"github.com/STECH-Super-App/go-common/pkg/authz"
 	"github.com/STECH-Super-App/go-common/pkg/clientip"
 )
 
 // GatewayAsserted returns the identity and authentication headers only
-// api-gateway may write: services read them as proof of who is calling.
+// api-gateway may write: services read them as proof of who is calling. It also
+// carries X-Api-Version, the gateway's statement of which API version the
+// request asked for (spec 2026-11-30 §5.4): a client chooses its version by the
+// path, never by sending the header.
 func GatewayAsserted() []string {
 	return canonical(
 		auth.HeaderUserID,
@@ -53,6 +57,7 @@ func GatewayAsserted() []string {
 		authz.HeaderTenantMemberships,
 		authz.HeaderTenantReadonlyMemberships,
 		authz.HeaderTenantMembershipSince,
+		apiversion.Header,
 	)
 }
 

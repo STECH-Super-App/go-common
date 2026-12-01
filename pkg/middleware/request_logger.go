@@ -32,6 +32,13 @@ type RequestLoggerOption func(*requestLoggerConfig)
 
 type requestLoggerConfig struct {
 	upstream func(c echo.Context) string
+	fields   []namedField
+}
+
+// namedField is one WithField: a field name and how to resolve its value.
+type namedField struct {
+	name string
+	fn   func(c echo.Context) string
 }
 
 // WithUpstream adds an "upstream" field to the access line, resolved per
@@ -39,6 +46,17 @@ type requestLoggerConfig struct {
 // proxied to, which a leaf service has no notion of.
 func WithUpstream(fn func(c echo.Context) string) RequestLoggerOption {
 	return func(cfg *requestLoggerConfig) { cfg.upstream = fn }
+}
+
+// WithField adds a string field called name to the access line, its value
+// resolved per request by fn after the handler ran. It is repeatable: the
+// fields follow upstream, in the order they were given. The API gateway uses it
+// for api_version; the name must not repeat a standard field (route, method,
+// status, duration_ms, upstream), which would put the key on the line twice.
+func WithField(name string, fn func(c echo.Context) string) RequestLoggerOption {
+	return func(cfg *requestLoggerConfig) {
+		cfg.fields = append(cfg.fields, namedField{name: name, fn: fn})
+	}
 }
 
 // RequestLogger returns the fleet-wide request logging middleware (§3b).
@@ -52,7 +70,7 @@ func WithUpstream(fn func(c echo.Context) string) RequestLoggerOption {
 //     can log correlated lines with logger.FromContext(ctx).
 //  2. Emits exactly ONE INFO access line per request, carrying route (the Echo
 //     template, clamped to "unmatched"), method, status, duration_ms — plus
-//     upstream when WithUpstream is set.
+//     upstream when WithUpstream is set, then each WithField field.
 //
 // It REPLACES the older Logger middleware at call sites; running both doubles
 // log volume and makes "one line per request" false on day one.
@@ -104,6 +122,9 @@ func RequestLogger(base *zap.Logger, opts ...RequestLoggerOption) echo.Middlewar
 			}
 			if cfg.upstream != nil {
 				fields = append(fields, zap.String("upstream", cfg.upstream(c)))
+			}
+			for _, f := range cfg.fields {
+				fields = append(fields, zap.String(f.name, f.fn(c)))
 			}
 
 			reqLogger.Info(accessLogMessage, fields...)
