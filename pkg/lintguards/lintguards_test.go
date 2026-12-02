@@ -1,9 +1,11 @@
 package lintguards_test
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -152,12 +154,190 @@ func TestScan_TheViolationsSampleTripsEveryRule(t *testing.T) {
 		"Idempotency-Key header literal", "hand-rolled idempotency table",
 		"hand-rolled deduplicator", "hand-rolled outbox access",
 		"in-memory deduplicator in production code",
+		"API version header read", "version segment in a route",
 	} {
 		assert.Contains(t, joined, rule)
 	}
 	// Each of the two table spellings and both header accessors, not just one.
 	assert.GreaterOrEqual(t, strings.Count(joined, "hand-rolled idempotency table"), 2)
 	assert.GreaterOrEqual(t, strings.Count(joined, "Idempotency-Key header literal"), 2)
+}
+
+// markedLines returns the line numbers of the violations sample whose comment
+// carries marker.
+func markedLines(t *testing.T, marker string) []int {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/violations/violations.go")
+	require.NoError(t, err)
+	var out []int
+	for i, line := range strings.Split(string(raw), "\n") {
+		if strings.Contains(line, "// lintguards: "+marker) {
+			out = append(out, i+1)
+		}
+	}
+	return out
+}
+
+// The two API-version rules (spec 2026-11-30 §5.5) find exactly the marked
+// lines of the sample (three routes, one through a same-file constant, and two
+// header reads) — and none of its lookalikes.
+func TestScan_APIVersionRules(t *testing.T) {
+	var want []string
+	for _, rule := range []string{"version segment in a route", "API version header read"} {
+		lines := markedLines(t, rule)
+		require.NotEmpty(t, lines, rule)
+		for _, line := range lines {
+			want = append(want, fmt.Sprintf("violations.go:%d: %s", line, rule))
+		}
+	}
+	sort.Strings(want)
+	require.Len(t, want, 5)
+
+	vs, err := lintguards.Scan("testdata/violations",
+		[]lintguards.Rule{lintguards.APIVersionHeaderReads(), lintguards.VersionSegmentInRoutes()}, nil)
+	require.NoError(t, err)
+	got := make([]string, len(vs))
+	for i, v := range vs {
+		got[i] = v.String()
+	}
+	sort.Strings(got)
+
+	assert.Equal(t, want, got)
+}
+
+func TestDefaultRules_IncludeTheAPIVersionRules(t *testing.T) {
+	var names []string
+	for _, r := range lintguards.DefaultRules() {
+		names = append(names, r.Name)
+	}
+	assert.Contains(t, names, lintguards.APIVersionHeaderReads().Name)
+	assert.Contains(t, names, lintguards.VersionSegmentInRoutes().Name)
+}
+
+func TestScan_VersionSegmentInRoutes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		call string
+		hit  bool
+	}{
+		"GET":                  {`e.GET("/v1/fetch", h)`, true},
+		"POST deep":            {`e.POST("/seo/v1/pages", h)`, true},
+		"PUT":                  {`e.PUT("/v12/x", h)`, true},
+		"PATCH":                {`e.PATCH("/x/v3", h)`, true},
+		"DELETE":               {`e.DELETE("/v1/x", h)`, true},
+		"HEAD":                 {`e.HEAD("/v1/x", h)`, true},
+		"OPTIONS":              {`e.OPTIONS("/v1/x", h)`, true},
+		"CONNECT":              {`e.CONNECT("/v1/x", h)`, true},
+		"TRACE":                {`e.TRACE("/v1/x", h)`, true},
+		"Any":                  {`e.Any("/v1/*", h)`, true},
+		"Match":                {`e.Match([]string{"GET"}, "/v1/x", h)`, true},
+		"Group":                {`_ = e.Group("/geo/v2")`, true},
+		"Add":                  {`e.Add("GET", "/v1/x", h)`, true},
+		"RouteNotFound":        {`e.RouteNotFound("/v1/*", h)`, true},
+		"Static":               {`e.Static("/v1/assets", "public")`, true},
+		"File":                 {`e.File("/v1/robots.txt", "robots.txt")`, true},
+		"upper case V":         {`e.GET("/V1/x", h)`, true},
+		"no leading slash":     {`e.GET("v1/x", h)`, true},
+		"on a group":           {`e.Group("/api").GET("/v1/x", h)`, true},
+		"plain route":          {`e.GET("/vehicles", h)`, false},
+		"v1x":                  {`e.GET("/v1x", h)`, false},
+		"version-like word":    {`e.GET("/vehicles/v/x", h)`, false},
+		"parameter":            {`e.GET("/:v1", h)`, false},
+		"other call":           {`note("/v1/x")`, false},
+		"same-file constant":   {`_ = e.Group(prefix)`, true},
+		"constant, no version": {`_ = e.Group(plainPrefix)`, false},
+		"a var, not a const":   {`_ = e.Group(varPrefix)`, false},
+		"concatenation":        {`e.GET(prefix+"/x", h)`, false},
+		"non-route method":     {`note2.Render("/v1/x")`, false},
+		"empty":                {`e.GET("", h)`, false},
+		"root":                 {`e.GET("/", h)`, false},
+		"absolute URL":         {`note2.Get("https://provider.example/v1/status")`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, "internal/routes.go", `package internal
+
+import "github.com/labstack/echo/v4"
+
+const prefix = "/v1"
+
+const plainPrefix = "/settings"
+
+var varPrefix = "/v1"
+
+type renderer struct{}
+
+func (renderer) Render(string) {}
+
+func (renderer) Get(string) {}
+
+var note2 renderer
+
+func note(string) {}
+
+func register(e *echo.Echo, h echo.HandlerFunc) {
+	`+tc.call+`
+}
+`)
+			vs, err := lintguards.Scan(root, []lintguards.Rule{lintguards.VersionSegmentInRoutes()}, nil)
+			require.NoError(t, err)
+			if tc.hit {
+				require.Len(t, vs, 1)
+				assert.Equal(t, "internal/routes.go:22: version segment in a route", vs[0].String())
+			} else {
+				assert.Empty(t, vs)
+			}
+		})
+	}
+}
+
+func TestScan_APIVersionHeaderReads(t *testing.T) {
+	for name, tc := range map[string]struct {
+		expr string
+		hit  bool
+	}{
+		"Get":                 {`r.Header.Get("X-Api-Version")`, true},
+		"lower case":          {`r.Header.Get("x-api-version")`, true},
+		"Values":              {`r.Header.Values("X-Api-Version")`, true},
+		"Set":                 {`h.Set("X-Api-Version", "1")`, true},
+		"index":               {`r.Header["X-Api-Version"]`, true},
+		"the constant":        {`apiversion.Header`, true},
+		"constant, renamed":   {`av.Header`, true},
+		"the helper":          {`apiversion.Handler`, false},
+		"the reason":          {`apiversion.ReasonMissing`, false},
+		"a word, not a read":  {`"X-Api-Version"`, false},
+		"another header read": {`r.Header.Get("X-Request-Id")`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, "a.go", `package a
+
+import (
+	"net/http"
+
+	"github.com/STECH-Super-App/go-common/pkg/apiversion"
+	av "github.com/STECH-Super-App/go-common/pkg/apiversion"
+)
+
+var r = &http.Request{}
+var h = http.Header{}
+
+func f() {
+	_ = `+tc.expr+`
+}
+`)
+			vs, err := lintguards.Scan(root, []lintguards.Rule{lintguards.APIVersionHeaderReads()}, nil)
+			require.NoError(t, err)
+			got := make([]string, len(vs))
+			for i, v := range vs {
+				got[i] = v.String()
+			}
+			if tc.hit {
+				assert.Equal(t, []string{"a.go:14: API version header read"}, got)
+			} else {
+				assert.Empty(t, got)
+			}
+		})
+	}
 }
 
 // The two opt-in rules are not in DefaultRules (a service adds them when its

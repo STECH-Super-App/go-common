@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/STECH-Super-App/go-common/pkg/apiversion"
 	"github.com/STECH-Super-App/go-common/pkg/auth"
 	"github.com/STECH-Super-App/go-common/pkg/authz"
 	"github.com/STECH-Super-App/go-common/pkg/clientip"
@@ -54,6 +56,36 @@ func TestStripAtEdge_CarriesTheNamedHeaders(t *testing.T) {
 	assert.Subset(t, got, canon("X-Chat-Read-Context", "X-Team-Memberships"))
 	// Trace context is overwritten by the gateway's own root span.
 	assert.Subset(t, got, canon("traceparent", "tracestate"))
+}
+
+// X-Api-Version is the gateway's statement of which API version a request
+// asked for (spec 2026-11-30 §5.4): a client's own copy must never reach a
+// service, so it is stripped at the edge. It is NOT identity proof: the
+// gateway's AuthGuard deletes GatewayAsserted() on every request after the
+// version gate wrote the header, so it must not be in that list.
+func TestGatewayStated_IncludesAPIVersion(t *testing.T) {
+	name := http.CanonicalHeaderKey(apiversion.Header)
+	assert.Equal(t, "X-Api-Version", name)
+	assert.True(t, slices.Contains(trustedheaders.GatewayStated(), name))
+	assert.True(t, slices.Contains(trustedheaders.StripAtEdge(), name))
+	assert.False(t, slices.Contains(trustedheaders.GatewayAsserted(), name),
+		"GatewayAsserted is identity proof the gateway clears after the version gate ran")
+
+	h := http.Header{}
+	h.Set(apiversion.Header, "2")
+	h["x-api-version"] = []string{"3"}
+	trustedheaders.Strip(h)
+	assert.Empty(t, h, "a client's X-Api-Version, in any case, is deleted")
+}
+
+func TestGatewayStated_IsCanonicalAndACopy(t *testing.T) {
+	got := trustedheaders.GatewayStated()
+	require.NotEmpty(t, got)
+	for _, name := range got {
+		assert.Equal(t, http.CanonicalHeaderKey(name), name)
+	}
+	got[0] = "Mutated"
+	assert.NotEqual(t, "Mutated", trustedheaders.GatewayStated()[0], "callers get a copy")
 }
 
 func TestClientAddress_IncludesXOriginalForwardedFor(t *testing.T) {

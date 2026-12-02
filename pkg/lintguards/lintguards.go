@@ -14,7 +14,9 @@
 //     identifiers in statement position: FROM, INTO, UPDATE, JOIN, TABLE — not a
 //     column or a longer table name that merely contains the word),
 //   - uses of a banned package member (events.NewMemoryDeduplicator; with
-//     OnlyUnder, pgxpool.Pool inside the handler packages).
+//     OnlyUnder, pgxpool.Pool inside the handler packages),
+//   - a route path with a version segment (e.GET("/v1/x", h)): only api-gateway
+//     owns API versions.
 //
 // One test per service calls it with the service's own exempt list, where every
 // line carries a reason:
@@ -80,6 +82,18 @@ type Rule struct {
 	// Selector, when set, bans any use of pkg.Name — a call, a type, a value —
 	// where pkg is imported from ImportPath.
 	Selector *TypeRef
+	// RouteVersionSegment, when set, bans a string literal passed straight to a
+	// route-registering method (GET POST PUT PATCH DELETE HEAD OPTIONS CONNECT
+	// TRACE Any Match Group Add RouteNotFound Static File — Echo's names, matched
+	// by method name on any receiver) when one of its path segments is a
+	// version, v<number> case-insensitively ("/v1/fetch", "/geo/v2"). An
+	// identifier naming a const declared in the same file with a string-literal
+	// value (const Prefix = "/seo/v1"; e.Group(Prefix)) is judged by that value.
+	// "/v1x", "/:v1" and an absolute URL ("https://host/v1/x", a provider call
+	// through a Get method) are not route versions. A path built by
+	// concatenation, a variable or a constant from another file is not seen: the
+	// rule is a net, not a proof.
+	RouteVersionSegment bool
 	// OnlyUnder, when set, restricts the rule to files whose root-relative path
 	// starts with one of the prefixes (slash-separated, "internal/kafka/"). Empty
 	// means everywhere.
@@ -224,6 +238,35 @@ func NoPoolIn(dirs ...string) Rule {
 	}
 }
 
+// APIVersionHeaderReads bans reaching the API version by hand: the literal
+// "X-Api-Version" as the key of a header access, and any use of
+// apiversion.Header (spec 2026-11-30 §5.5). A service answers per version only
+// through apiversion.Handler, which picks the variant; a handler that read the
+// number would grow the per-version if-chain the helper exists to prevent.
+// api-gateway, which writes the header, exempts the files that name it.
+func APIVersionHeaderReads() Rule {
+	return Rule{
+		Name:       "API version header read",
+		Message:    "a service reaches the API version only through apiversion.Handler; api-gateway names apiversion.Header in a file it exempts",
+		HeaderKeys: []string{"X-Api-Version"},
+		Selector:   &TypeRef{ImportPath: "github.com/STECH-Super-App/go-common/pkg/apiversion", Name: "Header"},
+	}
+}
+
+// VersionSegmentInRoutes bans a service route whose path has a v<number>
+// segment (see Rule.RouteVersionSegment). The gateway maps /v<N>/<path> to the
+// service's <path> and says the version in X-Api-Version; a version in the
+// service's own path would be a second, unowned versioning scheme. A route that
+// must keep one until it moves (a network-only seam no gateway mount reaches, a
+// legacy path with a dated removal) is exempted by file, with that reason.
+func VersionSegmentInRoutes() Rule {
+	return Rule{
+		Name:                "version segment in a route",
+		Message:             "only api-gateway owns API versions; a service route has no v<number> segment (spec 2026-11-30 §5.5)",
+		RouteVersionSegment: true,
+	}
+}
+
 // DefaultRules is every rule above that needs no per-service input and no
 // finished migration: LegacyEventHandlers and NoPoolIn are opt-in.
 func DefaultRules() []Rule {
@@ -231,6 +274,7 @@ func DefaultRules() []Rule {
 		KafkaWriterLiterals(), HTTPClientLiterals(), ClientAddressHeaderLiterals(),
 		IdempotencyKeyHeaderLiterals(), HandRolledIdempotencyTables(),
 		HandRolledDeduplicator(), HandRolledOutbox(), MemoryDeduplicator(),
+		APIVersionHeaderReads(), VersionSegmentInRoutes(),
 	}
 }
 
@@ -371,7 +415,7 @@ func scanFile(fset *token.FileSet, file *ast.File, rel string, rules []Rule) []V
 		imports[name] = p
 	}
 
-	sc := &fileScan{fset: fset, rel: rel, rules: rules, imports: imports}
+	sc := &fileScan{fset: fset, rel: rel, rules: rules, imports: imports, consts: stringConsts(file)}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CompositeLit:
@@ -396,7 +440,37 @@ type fileScan struct {
 	rel     string
 	rules   []Rule
 	imports map[string]string
+	consts  map[string]string // same-file const name -> string-literal value
 	out     []Violation
+}
+
+// stringConsts returns every const of the file, at any level, whose value is a
+// string literal. A local that shadows the name is not told apart: a route
+// prefix constant is not a name anyone reuses for something else.
+func stringConsts(file *ast.File) map[string]string {
+	out := map[string]string{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		gen, ok := n.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			return true
+		}
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range vs.Names {
+				if i >= len(vs.Values) {
+					continue
+				}
+				if v, ok := stringLiteral(vs.Values[i]); ok {
+					out[name.Name] = v
+				}
+			}
+		}
+		return true
+	})
+	return out
 }
 
 func (s *fileScan) add(rule string, pos token.Pos) {
@@ -421,14 +495,42 @@ func (s *fileScan) compositeLit(n *ast.CompositeLit) {
 	}
 }
 
-// call: a banned header name as the key of .Get/.Values/.Peek/.Set/.Add/.Del.
+// call: a banned header name as the key of .Get/.Values/.Peek/.Set/.Add/.Del,
+// and a version segment in the path of a route registration. Get and Add are
+// both: each check runs on its own.
 func (s *fileScan) call(n *ast.CallExpr) {
 	sel, ok := n.Fun.(*ast.SelectorExpr)
-	if !ok || !headerAccessors[sel.Sel.Name] {
+	if !ok {
 		return
 	}
-	for _, arg := range n.Args {
-		s.headerKey(arg)
+	if headerAccessors[sel.Sel.Name] {
+		for _, arg := range n.Args {
+			s.headerKey(arg)
+		}
+	}
+	if routeMethods[sel.Sel.Name] {
+		for _, arg := range n.Args {
+			s.routePath(arg)
+		}
+	}
+}
+
+// routePath: a route path with a version segment — a literal, or a same-file
+// string constant.
+func (s *fileScan) routePath(e ast.Expr) {
+	lit, ok := stringLiteral(e)
+	if !ok {
+		if id, isIdent := e.(*ast.Ident); isIdent {
+			lit, ok = s.consts[id.Name]
+		}
+	}
+	if !ok || !hasVersionSegment(lit) {
+		return
+	}
+	for _, r := range s.rules {
+		if r.RouteVersionSegment {
+			s.add(r.Name, e.Pos())
+		}
 	}
 }
 
@@ -489,6 +591,30 @@ func (s *fileScan) basicLit(n *ast.BasicLit) {
 
 // headerAccessors are the method names that read or write a header by key.
 var headerAccessors = map[string]bool{"Get": true, "Values": true, "Peek": true, "Set": true, "Add": true, "Del": true}
+
+// routeMethods are the method names that register a route or a route prefix
+// (Echo's: on *echo.Echo, *echo.Group and the idempotency wrappers' names alike).
+var routeMethods = map[string]bool{
+	"GET": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true, "HEAD": true,
+	"OPTIONS": true, "CONNECT": true, "TRACE": true, "Any": true, "Match": true,
+	"Group": true, "Add": true, "RouteNotFound": true, "Static": true, "File": true,
+}
+
+var versionSegment = regexp.MustCompile(`(?i)^v[0-9]+$`)
+
+// hasVersionSegment reports whether the path has a v<number> segment. An
+// absolute URL is a call to somewhere else, never a route of this service.
+func hasVersionSegment(p string) bool {
+	if strings.Contains(p, "://") {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if versionSegment.MatchString(seg) {
+			return true
+		}
+	}
+	return false
+}
 
 // stringLiteral returns the value of a string literal expression.
 func stringLiteral(e ast.Expr) (string, bool) {

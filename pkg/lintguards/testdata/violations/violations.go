@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 
 	usersv1 "github.com/STECH-Super-App/gen-go-lib/proto/events/users/v1"
+	"github.com/STECH-Super-App/go-common/pkg/apiversion"
 	"github.com/STECH-Super-App/go-common/pkg/auth"
 	"github.com/STECH-Super-App/go-common/pkg/clientip"
 	"github.com/STECH-Super-App/go-common/pkg/events"
@@ -134,6 +135,22 @@ func legacyHandler(d *events.Dispatcher) {
 	events.Handle(d, func(context.Context, *usersv1.UserRegistered) error { return nil }) // lintguards (opt-in): legacy event handler form
 }
 
+// --- API versions (spec 2026-11-30 §5.5) ---
+
+// versionedPrefix is a same-file string constant: the route rule reads its value.
+const versionedPrefix = "/v2"
+
+func versionedRoutes(e *echo.Echo, h echo.HandlerFunc) {
+	e.GET("/v1/fetch", h)        // lintguards: version segment in a route
+	_ = e.Group("/v2")           // lintguards: version segment in a route
+	_ = e.Group(versionedPrefix) // lintguards: version segment in a route
+}
+
+func apiVersionHeader(r *http.Request) string {
+	_ = apiversion.Header                // lintguards: API version header read
+	return r.Header.Get("X-Api-Version") // lintguards: API version header read
+}
+
 // --- lookalikes: NOT reported (R12). Everything below is legitimate; the
 // lintguards test fails when any rule flags a line from here down. ---
 
@@ -145,4 +162,24 @@ func lookalikes() []string {
 		"Content-Type,Authorization,Idempotency-Key,Range",                      // a CORS / config default
 		"Idempotency-Key", // an allow-list entry or field name, not a read
 	}
+}
+
+// note stands for any call that is not a route registration.
+func note(string) {}
+
+func routeLookalikes(e *echo.Echo, h echo.HandlerFunc) {
+	e.GET("/vehicles", h)                 // no version segment
+	e.GET("/v1x", h)                      // v1x is not a version
+	e.GET("/:v1", h)                      // a path parameter, not the segment v1
+	note("/v1/fetch")                     // not a route registration
+	_ = apiversion.Handler                // the helper is the way
+	_ = "X-Api-Version"                   // naming the header is not a read
+	_ = e.Group("/settings/app-versions") // a word containing "v", not a version
+}
+
+// plainPrefix is a same-file constant with no version segment.
+const plainPrefix = "/settings"
+
+func constLookalikes(e *echo.Echo) {
+	_ = e.Group(plainPrefix) // a constant without a version segment
 }
