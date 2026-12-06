@@ -19,11 +19,15 @@
 //     owns API versions.
 //
 // One test per service calls it with the service's own exempt list, where every
-// line carries a reason:
+// line carries a reason. A key is a file (or a dir/), exempt from every rule,
+// or a file and ONE rule (ExemptKey: "<file>#<rule name>"), so a file that must
+// keep one banned construct is still held to every other rule:
 //
 //	func TestGoCommonGuards(t *testing.T) {
 //		lintguards.Run(t, "../..", lintguards.DefaultRules(), map[string]string{
 //			"internal/infrastructure/legacy/proxy.go": "streams a third-party response; moves to egress in #123",
+//			lintguards.ExemptKey("cmd/egress-service/main.go", lintguards.VersionSegmentInRoutes()):
+//				"network-only fetcher, no gateway mount reaches it",
 //		})
 //	}
 //
@@ -258,7 +262,9 @@ func APIVersionHeaderReads() Rule {
 // service's <path> and says the version in X-Api-Version; a version in the
 // service's own path would be a second, unowned versioning scheme. A route that
 // must keep one until it moves (a network-only seam no gateway mount reaches, a
-// legacy path with a dated removal) is exempted by file, with that reason.
+// legacy path with a dated removal) is exempted for this rule alone, with that
+// reason: ExemptKey(file, VersionSegmentInRoutes()). A whole-file exemption
+// would switch off every other rule for the file too.
 func VersionSegmentInRoutes() Rule {
 	return Rule{
 		Name:                "version segment in a route",
@@ -287,16 +293,38 @@ type Violation struct {
 
 func (v Violation) String() string { return fmt.Sprintf("%s:%d: %s", v.File, v.Line, v.Rule) }
 
+// ruleSeparator joins a path and a rule's Name in an exempt key that exempts
+// the path from that one rule (see Scan and ExemptKey).
+const ruleSeparator = "#"
+
+// ExemptKey returns the exempt-map key that exempts path — a root-relative
+// file, or a directory written with a trailing slash — from rule alone:
+// path + "#" + rule.Name. Every other rule still scans the path.
+//
+//	lintguards.ExemptKey("cmd/egress-service/main.go", lintguards.VersionSegmentInRoutes()):
+//		"network-only fetcher, no gateway mount reaches it",
+func ExemptKey(path string, rule Rule) string { return path + ruleSeparator + rule.Name }
+
 // Scan parses every non-test .go file under root and returns the violations of
-// rules, minus those in an exempt file. exempt maps a root-relative path — a
-// file, or a directory written with a trailing slash — to the REASON it is
-// exempt; Scan returns an error for an empty reason, so an exemption cannot be
-// silent.
+// rules, minus the exempt ones. exempt maps a key to the REASON for it; Scan
+// returns an error for an empty reason, so an exemption cannot be silent. A key
+// is a root-relative path — a file, or a directory written with a trailing
+// slash — and takes one of two forms:
+//
+//   - "<path>" exempts the path from EVERY rule (the file is not even parsed);
+//   - "<path>#<rule name>" (ExemptKey) exempts it from that one rule only, so a
+//     file that must keep one banned construct is still held to every other
+//     rule. The key ends with "#" and the rule's Name exactly as Rule.Name
+//     spells it, and the rule must be one of rules: a misspelt or stale name is
+//     an error, not an exemption that silently matches nothing. A Name may
+//     itself hold "#" (the rule is found by matching the key's end against
+//     each scanned Name, the longest first), so ExemptKey works for every rule.
+//
+// A key therefore never names a whole-file path that contains "#".
 func Scan(root string, rules []Rule, exempt map[string]string) ([]Violation, error) {
-	for p, reason := range exempt {
-		if strings.TrimSpace(reason) == "" {
-			return nil, fmt.Errorf("lintguards: exempt entry %q has no reason", p)
-		}
+	ex, exErr := parseExempt(rules, exempt)
+	if exErr != nil {
+		return nil, exErr
 	}
 
 	var out []Violation
@@ -321,14 +349,14 @@ func Scan(root string, rules []Rule, exempt map[string]string) ([]Violation, err
 			return nil
 		}
 		goFiles++
-		if isExempt(rel, exempt) {
+		if ex.wholeFile(rel) {
 			return nil
 		}
 		file, parseErr := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
 		if parseErr != nil {
 			return fmt.Errorf("lintguards: parse %s: %w", rel, parseErr)
 		}
-		out = append(out, scanFile(fset, file, rel, applicable(rules, rel))...)
+		out = append(out, scanFile(fset, file, rel, ex.withoutExemptRules(rel, applicable(rules, rel)))...)
 		return nil
 	})
 	if err != nil {
@@ -361,8 +389,88 @@ func Run(t testing.TB, root string, rules []Rule, exempt map[string]string) {
 		msgs[r.Name] = r.Message
 	}
 	for _, v := range violations {
-		t.Errorf("%s — %s (or add the file to the exempt list with a reason)", v, msgs[v.Rule])
+		t.Errorf("%s — %s (or exempt the file from this rule alone, with a reason: key lintguards.ExemptKey(%q, <the rule named %q>))", v, msgs[v.Rule], v.File, v.Rule)
 	}
+}
+
+// exemptions is the parsed exempt map of Scan.
+type exemptions struct {
+	all    []string            // paths exempt from every rule
+	byRule map[string][]string // rule name -> paths exempt from that rule
+}
+
+// parseExempt checks every entry of exempt (in key order, so the first error
+// is the same on every run) and splits the two key forms apart.
+func parseExempt(rules []Rule, exempt map[string]string) (exemptions, error) {
+	names := make(map[string]bool, len(rules))
+	for _, r := range rules {
+		names[r.Name] = true
+	}
+	keys := make([]string, 0, len(exempt))
+	for k := range exempt {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	ex := exemptions{byRule: map[string][]string{}}
+	for _, key := range keys {
+		if strings.TrimSpace(exempt[key]) == "" {
+			return exemptions{}, fmt.Errorf("lintguards: exempt entry %q has no reason", key)
+		}
+		if !strings.Contains(key, ruleSeparator) {
+			ex.all = append(ex.all, key)
+			continue
+		}
+		p, rule, ok := splitRuleKey(key, names)
+		if p == "" {
+			return exemptions{}, fmt.Errorf("lintguards: exempt entry %q has no path before %q", key, ruleSeparator)
+		}
+		if !ok {
+			return exemptions{}, fmt.Errorf("lintguards: exempt entry %q names rule %q, which is not one of the rules scanned (spell it as Rule.Name does, or build the key with ExemptKey)", key, rule)
+		}
+		ex.byRule[rule] = append(ex.byRule[rule], p)
+	}
+	return ex, nil
+}
+
+// splitRuleKey splits a rule-scoped key into its path and rule name. The rule
+// is a scanned Rule.Name that the key ends with, right after a "#". A Name may
+// itself hold "#", so every "#" is tried from the left and the first split
+// that names a scanned rule wins: the longest name, which is the one ExemptKey
+// joined. Without "#" in any Name this is the split at the last "#", as it
+// always was. When no split names a scanned rule, ok is false and path and
+// rule are the split at the last "#", for the error.
+func splitRuleKey(key string, names map[string]bool) (path, rule string, ok bool) {
+	for i := 0; i < len(key); i++ {
+		j := strings.Index(key[i:], ruleSeparator)
+		if j < 0 {
+			break
+		}
+		i += j
+		if r := key[i+len(ruleSeparator):]; names[r] {
+			return key[:i], r, true
+		}
+	}
+	i := strings.LastIndex(key, ruleSeparator)
+	return key[:i], key[i+len(ruleSeparator):], false
+}
+
+// wholeFile reports whether the file at rel is exempt from every rule.
+func (ex exemptions) wholeFile(rel string) bool { return matchesAnyPath(rel, ex.all) }
+
+// withoutExemptRules drops the rules the file at rel is exempt from by name.
+// Rules are told apart by Name, as violations are.
+func (ex exemptions) withoutExemptRules(rel string, rules []Rule) []Rule {
+	if len(ex.byRule) == 0 {
+		return rules
+	}
+	out := make([]Rule, 0, len(rules))
+	for _, r := range rules {
+		if !matchesAnyPath(rel, ex.byRule[r.Name]) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // applicable keeps the rules that apply to the file at rel.
@@ -387,8 +495,10 @@ func skipDir(name string) bool {
 	return name == "vendor" || name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
 }
 
-func isExempt(rel string, exempt map[string]string) bool {
-	for p := range exempt {
+// matchesAnyPath reports whether rel is one of paths, or lies under one written
+// with a trailing slash.
+func matchesAnyPath(rel string, paths []string) bool {
+	for _, p := range paths {
 		if rel == p || (strings.HasSuffix(p, "/") && strings.HasPrefix(rel, p)) {
 			return true
 		}
