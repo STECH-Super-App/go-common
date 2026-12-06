@@ -36,9 +36,25 @@ const ReconnectMinConnectTimeout = 3 * time.Second
 // minutes after the upstream is back, and the failure looks like an outage
 // that already ended (review-service#21: reviews answered 503 after
 // order-service was restarted, measured on grpc-go v1.80.0). The upstream need
-// not even change address — on k8s a Service with no endpoints refuses
-// connections, and Docker's DNS answers SERVFAIL for a stopped container, and
-// grpc-go backs off on both.
+// not even change address: on k8s a Service with no endpoints still resolves
+// to its ClusterIP and refuses connections, and grpc-go backs off on that.
+//
+// # What it does not cover
+//
+// The option shortens only the wait between connection attempts to the
+// addresses the channel already has. It does not change name resolution,
+// which grpc-go runs separately with its own process-wide settings:
+//
+//   - The dns resolver re-resolves no sooner than 30 s after its last good
+//     lookup (dns.MinResolutionInterval), however often the channel asks.
+//   - After a failed lookup it retries on its own backoff (1 s, ×1.6, up to
+//     120 s), not on this channel's.
+//
+// So the redial promise below holds only while the target keeps resolving to
+// the same address (a k8s Service name, an IP literal). A target whose name
+// stops resolving (NXDOMAIN — the channel then drops its addresses and waits
+// for the next lookup) or comes back at a new address waits for the resolver,
+// up to 120 s, and this option does not shorten that.
 //
 // # This is only half of the fix
 //
@@ -46,8 +62,8 @@ const ReconnectMinConnectTimeout = 3 * time.Second
 // WaitForReady still fails at once while the channel is between attempts, so
 // pair this option with grpc.WaitForReady(true) on the calls, inside their own
 // deadline: the call then waits for the next attempt instead of returning the
-// stale error. With both, the first call after the upstream is back succeeds
-// within about ReconnectMaxDelay plus jitter plus one connect.
+// stale error. With both, the first call after an upstream at the same address
+// is back succeeds within about ReconnectMaxDelay plus jitter plus one connect.
 //
 // The cost is a redial every ~2 s per channel while the upstream stays down,
 // which is negligible next to the RPCs those callers would be sending anyway.

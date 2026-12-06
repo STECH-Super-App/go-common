@@ -51,6 +51,11 @@ const reconnectFirstCallDeadline = 4 * time.Second
 // the upstream is back, because grpc-go's reconnect backoff grows up to 120 s.
 // With ReconnectBackoff and WaitForReady the first call after recovery succeeds
 // within its deadline.
+//
+// It proves the fixed-address case only: the client dials an IP literal on
+// 127.0.0.1, which grpc-go never re-resolves, so the test says nothing about a
+// DNS name that stops resolving or comes back at a new address (see
+// ReconnectBackoff's «What it does not cover»).
 func TestReconnectBackoff_FirstCallAfterRecoverySucceeds(t *testing.T) {
 	t.Parallel()
 
@@ -60,8 +65,8 @@ func TestReconnectBackoff_FirstCallAfterRecoverySucceeds(t *testing.T) {
 	t.Logf("first call after recovery succeeded in %v", elapsed)
 }
 
-// bounceAndCall starts a gRPC health server on 127.0.0.1, connects to it with
-// NewClient plus opts, stops the server for down while the client keeps
+// bounceAndCall starts a gRPC health server on 127.0.0.1, connects to it by
+// that IP literal (no name resolution) with NewClient plus opts, stops the server for down while the client keeps
 // calling it, starts it again on the same address, and returns how long the
 // first WaitForReady call after the restart took and its error.
 func bounceAndCall(t *testing.T, down, deadline time.Duration, opts ...grpc.DialOption) (time.Duration, error) {
