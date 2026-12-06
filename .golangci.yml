@@ -30,8 +30,11 @@ linters:
           - revive
         text: "var-naming: avoid package names that conflict"
 
-# Formatting (go-common#167): `golangci-lint run` reports every file that
-# `gofmt -l` lists, so an unformatted file fails `make lint` and CI.
+# Formatting (go-common#167): `golangci-lint run` reports every file it loads
+# that `gofmt -l` would list, so such a file fails `make lint` and CI. It loads
+# with the default build tags: a file behind a constraint that is off
+# (`//go:build integration`) is checked only where the Makefile passes
+# `--build-tags` (seo-service does); generated files and testdata/ are skipped.
 # simplify: false keeps this to plain gofmt. golangci-lint's default (true)
 # would also demand the `gofmt -s` rewrites, a separate style rule.
 # Keep this section identical in .golangci.yml and .golangci.strict.yml
