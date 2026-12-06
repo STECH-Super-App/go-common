@@ -300,12 +300,10 @@ func TestJSONError_StandardErrorLogsErrorWithCorrelation(t *testing.T) {
 	assert.Contains(t, f["error"], "boom")
 }
 
-// The LOG_EMPTY_REASON_WARN diagnostic also rides the request-scoped logger, so
-// it carries service + request_id like the main error line (the gap this fix
-// closes, applied to the sibling site too).
+// The empty-Reason diagnostic is always on (go-common#99: it used to need an
+// env switch no environment set) and rides the request-scoped logger, so it
+// carries service + request_id like the main error line.
 func TestJSONError_EmptyReasonDiagnosticIsCorrelated(t *testing.T) {
-	t.Setenv("LOG_EMPTY_REASON_WARN", "true")
-
 	base, logs := observedResponseLogger()
 	c, _ := reqWithContextLogger(base)
 
@@ -322,6 +320,17 @@ func TestJSONError_EmptyReasonDiagnosticIsCorrelated(t *testing.T) {
 	assert.Equal(t, "4bf92f3577b34da6a3ce929d0e0e4736", f["trace_id"])
 	assert.EqualValues(t, http.StatusBadRequest, f["code"])
 	assert.Equal(t, "no reason set", f["message"])
+}
+
+// A typed AppError (non-empty Reason) never triggers the empty-Reason warning.
+func TestJSONError_NonEmptyReasonEmitsNoEmptyReasonWarning(t *testing.T) {
+	base, logs := observedResponseLogger()
+	c, _ := reqWithContextLogger(base)
+
+	appErr := commonErrors.New(http.StatusBadRequest).Reason("X_BAD").Message("bad").Build()
+	require.NoError(t, response.JSONError(c, appErr))
+
+	assert.Empty(t, logs.FilterMessage("AppError serialized with empty Reason").All())
 }
 
 // With no request-scoped logger on the context, logError must fall back safely

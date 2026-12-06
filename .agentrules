@@ -44,7 +44,7 @@ github.com/STECH-Super-App/go-common
 - Every instrument registers on `metrics.Registry` **at package init**, never inside a middleware factory or server constructor — service tests rebuild those repeatedly in one process and `MustRegister` panics on the second call. `promauto` and the prometheus default registerer are forbidden: nothing serves them.
 - Allowed metric label keys fleet-wide: `method, route, status_class, grpc_service, grpc_method, grpc_code, topic, group, reason, vertical, sqlstate, cause` (`sqlstate` = pgerr's closed nine-value set; `method` is clamped to the nine standard verbs + `OTHER`). Never ids, raw paths, emails or tokens. The same law governs span names.
 - Duration buckets are fixed at `[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]`.
-- Operational routes `/metrics`, `/health`, `/livez`, `/readyz` are skipped by every observability middleware; an unmatched route clamps to `unmatched`.
+- Operational routes `/metrics`, `/health`, `/livez`, `/readyz` are skipped by every observability middleware (the raw path counts only when no business route matched); an unmatched route — nothing matched, or only an `echo.RouteNotFound` route such as a group's `/*` — clamps to `unmatched`.
 - Tracing must be absence-tolerant: no OTLP endpoint means a no-op provider and a nil error. Observability must never be able to take a service down.
 - The outbox `traceparent` is captured at insert time from the producing request's context — never at relay time, which would root every trace at the relay process.
 
