@@ -164,6 +164,14 @@ func NewClient(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error)
 	all := make([]grpc.DialOption, 0, len(opts)+2)
 	all = append(all, ClientIdleTimeoutFromEnv(), DefaultCallTimeoutFromEnv())
 	all = append(all, opts...)
+	// No DNS TXT service-config lookup (`_grpc_config.<host>`). grpc-go's dns
+	// resolver makes it after the address lookup and reports the address only
+	// when it returns, so a fresh channel's first call waits for it. Where the
+	// TXT query goes unanswered (Docker's embedded DNS forwards that name to the
+	// upstream resolver), the wait outlasts the call's deadline: dev-setup#731.
+	// No fleet service publishes a service config in DNS; one set with
+	// grpc.WithDefaultServiceConfig still applies.
+	all = append(all, grpc.WithDisableServiceConfig())
 
 	conn, err := grpc.NewClient(target, all...) //nolint:forbidigo // this IS the helper the guard sends everyone to
 	if err != nil {
