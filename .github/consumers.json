@@ -4,7 +4,11 @@
     { "repo": "api-gateway",          "module_dir": ".", "required_checks": ["test / build & test"] },
     { "repo": "auth-service",         "module_dir": ".", "required_checks": ["test / build & test"] },
     { "repo": "user-service",         "module_dir": ".", "required_checks": ["test / build & test"] },
-    { "repo": "media-service",        "module_dir": ".", "required_checks": ["test"] },
+    {
+      "repo": "media-service", "module_dir": ".", "auto_merge": false,
+      "note": "go-common#154: pkg/input Line/Body return the NFC form. media compares Line-cleaned object keys and file names byte for byte with keys stored as sent (ParseObjectKey -> File.OwnsKey, ChatCleanupJob.ValidKeys, NewOwnerLookup), so a bare bump makes an NFD-named file uploaded earlier answer 404 for ever on /media/files/<key> and its cleanup reservation read as corrupt. Those three sites must pass input.KeepForm() in the same change. The bump PR therefore opens without auto-merge and waits for a human, who merges it only together with that media change. Delete auto_merge and this note once media-service is on a go-common that has go-common#154.",
+      "required_checks": ["test"]
+    },
     { "repo": "organisation-service", "module_dir": ".", "required_checks": ["test / build & test"] },
     { "repo": "notification-service", "module_dir": ".", "required_checks": ["test / build & test"] },
     { "repo": "verification-service", "module_dir": ".", "required_checks": ["test / build & test"] },
