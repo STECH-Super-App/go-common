@@ -771,7 +771,7 @@ Once go-common's own CI («Go CI», `ci.yml`) has **finished green** for a commi
 | machinery-service | `test` | `lint` |
 | review-service | `build & test` | `lint` |
 | egress-service | `test / build & test` | `golangci` |
-| seo-service | `build & unit tests`, `repository tests (Postgres 16)` | `lint` |
+| seo-service (`auto_merge: false` until it is on a go-common with go-common#154: its bump must come with the seo-service#39 fix, which moves the «clean != raw» padding checks onto the sent form) | `build & unit tests`, `repository tests (Postgres 16)` | `lint` |
 | sale-service (module `services/outbox-worker`) | `validate`, `go (outbox-worker)` | |
 | i18n-catalog (no deploy workflow) | `validate` | |
 | dev-setup (module `tools/dlqctl`, `auto_merge: false`, no deploy workflow) | `test (tools/dlqctl) / build & test` | `test (tools/dlqctl) / library pins on main` |
