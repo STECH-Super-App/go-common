@@ -3,14 +3,19 @@ package events_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/segmentio/kafka-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	usersv1 "github.com/STECH-Super-App/gen-go-lib/proto/events/users/v1"
+	"github.com/STECH-Super-App/go-common/pkg/events"
 )
 
 // scriptedFetchReader answers FetchMessage from a script; past the end of the
@@ -155,3 +160,72 @@ func TestDispatcherRun_CancelDuringBackoffReturnsPromptly(t *testing.T) {
 		t.Fatal("Run did not return after cancel during backoff")
 	}
 }
+
+// go-common#130: kafka-go can answer FetchMessage with a context error of its
+// own (an internal cancellation during a group rejoin) while the caller's ctx
+// is still live. That is a fetch error to back off from, not a shutdown: Run
+// used to return it, Worker reported a failed worker and lifecycle took the
+// whole service down.
+func TestDispatcherRun_InternalCancellationWithLiveContextIsRetried(t *testing.T) {
+	for _, internal := range []error{context.Canceled, context.DeadlineExceeded, fmt.Errorf("rejoin: %w", context.Canceled)} {
+		t.Run(internal.Error(), func(t *testing.T) {
+			reader := &scriptedFetchReader{script: []fetchStep{
+				{err: internal},
+				{msg: userRegisteredMessage(t, "user.events", "after-rejoin-"+internal.Error())},
+				{err: io.EOF},
+			}}
+			disp := newDisp(reader, &fakeWriter{})
+			var handled atomic.Int32
+			events.Handle(disp, func(_ context.Context, _ *usersv1.UserRegistered) error {
+				handled.Add(1)
+				return nil
+			})
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			err := disp.Run(ctx)
+
+			require.NoError(t, err, "a live context must not turn kafka-go's own cancellation into a shutdown")
+			assert.Equal(t, int32(1), handled.Load(), "the message after the internal cancellation must be handled")
+			assert.Len(t, reader.callTimes(), 3)
+		})
+	}
+}
+
+// The caller's own cancellation still ends Run with ctx.Err().
+func TestDispatcherRun_CallerCancellationStillStops(t *testing.T) {
+	reader := &scriptedFetchReader{script: []fetchStep{{err: context.Canceled}}}
+	disp := newDisp(reader, &fakeWriter{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := disp.Run(ctx)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, reader.callTimes(), "a cancelled context stops Run before it fetches")
+}
+
+// A context error from FetchMessage that coincides with the caller's cancel is
+// a shutdown: Run returns at once, without the fetch-error backoff.
+func TestDispatcherRun_FetchCancelledByCallerReturnsCtxErr(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	reader := &cancellingReader{cancel: cancel}
+	disp := newDisp(reader, &fakeWriter{})
+
+	start := time.Now()
+	err := disp.Run(ctx)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Less(t, time.Since(start), 50*time.Millisecond, "no backoff on the caller's own cancel")
+}
+
+// cancellingReader cancels the caller's context from inside FetchMessage and
+// answers with the resulting context error, as kafka-go does on shutdown.
+type cancellingReader struct{ cancel context.CancelFunc }
+
+func (r *cancellingReader) FetchMessage(ctx context.Context) (kafka.Message, error) {
+	r.cancel()
+	return kafka.Message{}, ctx.Err()
+}
+
+func (r *cancellingReader) CommitMessages(context.Context, ...kafka.Message) error { return nil }

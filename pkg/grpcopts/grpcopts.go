@@ -26,6 +26,12 @@ const DefaultClientIdleTimeout = 30 * time.Minute
 // ClientIdleTimeout configures how long a channel may sit without RPCs before
 // grpc-go tears it down. Pass 0 to disable idling entirely.
 //
+// Only exactly 0 disables idling: grpc-go takes a negative duration as an
+// already-expired timer, so the channel would idle after every RPC and the next
+// call would pay a full reconnect. A negative d is therefore treated as a typo
+// and falls back to DefaultClientIdleTimeout, the same as a negative
+// GRPC_CLIENT_IDLE_TIMEOUT does (go-common#93).
+//
 // # Why this is a house standard rather than a per-service detail
 //
 // After the idle timeout a channel enters idle mode and shuts down its
@@ -56,7 +62,16 @@ const DefaultClientIdleTimeout = 30 * time.Minute
 // server-side EnforcementPolicy to exist first; until then, holding the channel
 // open is the whole of the fix.
 func ClientIdleTimeout(d time.Duration) grpc.DialOption {
-	return grpc.WithIdleTimeout(d)
+	return grpc.WithIdleTimeout(normaliseIdleTimeout(d))
+}
+
+// normaliseIdleTimeout is the one place a negative idle timeout becomes the
+// default, so the exported door and the environment door cannot disagree.
+func normaliseIdleTimeout(d time.Duration) time.Duration {
+	if d < 0 {
+		return DefaultClientIdleTimeout
+	}
+	return d
 }
 
 // ClientIdleTimeoutFromEnv reads GRPC_CLIENT_IDLE_TIMEOUT and returns the
@@ -79,10 +94,10 @@ func clientIdleTimeoutFromEnv() time.Duration {
 		return DefaultClientIdleTimeout
 	}
 	d, err := time.ParseDuration(raw)
-	if err != nil || d < 0 {
+	if err != nil {
 		return DefaultClientIdleTimeout
 	}
-	return d
+	return normaliseIdleTimeout(d)
 }
 
 // EnvClientCallTimeout is the environment variable that drives
@@ -151,18 +166,25 @@ func callTimeoutFromEnv() time.Duration {
 const ReasonDialFailed = "COMMON_GRPC_DIAL_FAILED"
 
 // NewClient is the fleet's one gRPC client constructor: grpc.NewClient with the
-// house defaults already applied — the idle timeout (ClientIdleTimeoutFromEnv)
-// and the default per-call deadline (DefaultCallTimeoutFromEnv) — followed by
-// the caller's own options, which win where they overlap. It adds no transport
-// credentials: pass grpc.WithTransportCredentials as before.
+// house defaults already applied — no proxy (grpc.WithNoProxy), the idle timeout
+// (ClientIdleTimeoutFromEnv) and the default per-call deadline
+// (DefaultCallTimeoutFromEnv) — followed by the caller's own options, which win
+// where they overlap. It adds no transport credentials: pass
+// grpc.WithTransportCredentials as before.
+//
+// Internal gRPC is always dialled directly, never through HTTPS_PROXY /
+// HTTP_PROXY: grpc-go honours those variables by default, so a proxy variable
+// that reached a pod would tunnel every backend call into the egress proxy
+// (egress design §4.4, go-common#140). Provider calls that must go out through
+// egress use HTTP clients, not this constructor.
 //
 // .golangci.strict.yml bans a bare grpc.NewClient / grpc.Dial outside this
 // package, so a service cannot dial a channel that waits forever.
 //
 // A failure is a typed 500 (Critical Rule 7) with the grpc error as its cause.
 func NewClient(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
-	all := make([]grpc.DialOption, 0, len(opts)+2)
-	all = append(all, ClientIdleTimeoutFromEnv(), DefaultCallTimeoutFromEnv())
+	all := make([]grpc.DialOption, 0, len(opts)+3)
+	all = append(all, grpc.WithNoProxy(), ClientIdleTimeoutFromEnv(), DefaultCallTimeoutFromEnv())
 	all = append(all, opts...)
 
 	conn, err := grpc.NewClient(target, all...) //nolint:forbidigo // this IS the helper the guard sends everyone to

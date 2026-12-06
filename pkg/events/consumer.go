@@ -13,6 +13,7 @@ import (
 	"github.com/segmentio/kafka-go"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
@@ -547,7 +548,8 @@ const (
 // answers every FetchMessage on a closed reader with io.EOF — a closed reader
 // is a shutdown, not a fault, and retrying it would spin forever); and the
 // stop errors above. Any other fetch error is logged and retried with a capped
-// exponential backoff, so a broker outage is not a hot loop.
+// exponential backoff, so a broker outage is not a hot loop — including a
+// context error FetchMessage returns while ctx is still live (go-common#130).
 func (d *Dispatcher) Run(ctx context.Context) error {
 	if d.left != nil {
 		return d.left
@@ -559,8 +561,14 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 		}
 		msg, err := d.reader.FetchMessage(ctx)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return err
+			// Only OUR context ending is a shutdown. kafka-go can answer with a
+			// context error of its own (an internal cancellation during a group
+			// rejoin) while ctx is still live; returning it here made Worker
+			// report a failed worker and took the whole service down
+			// (go-common#130). Such an error falls through to the fetch-error
+			// backoff below.
+			if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && ctx.Err() != nil {
+				return ctx.Err()
 			}
 			if errors.Is(err, io.EOF) {
 				d.log.Info("reader closed; dispatcher stopping", zap.String("group", d.group))
@@ -753,14 +761,22 @@ func (d *Dispatcher) handleOne(ctx context.Context, stop <-chan struct{}, msg ka
 		if class == ClassPanic {
 			logPanic(msgLog, msg, err)
 		}
+		// RecordError alone leaves the span status UNSET, so Tempo's
+		// status=error search missed every consumer failure (go-common#112).
+		// The status is set where this delivery ENDS in failure, which is a dead
+		// letter — not on an attempt a later retry recovers, a hand-off to the
+		// retry tier or a stop, after which the message comes back — and its
+		// description is the dead-letter reason, never err.Error() (personal
+		// data, go-common#142).
 		if class.DeadLetterNow() {
+			span.SetStatus(codes.Error, string(reasonOf(class)))
 			return d.deadLetter(ctx, msg, msgLog, err, reasonOf(class))
 		}
 
 		// Retryable. The legacy tier, when configured, takes the message off
 		// the partition at once.
 		if d.retry != nil {
-			return d.retryTier(ctx, msg, h, msgLog, err)
+			return d.retryTier(ctx, span, msg, h, msgLog, err)
 		}
 
 		delay := d.retryDelay(attempt)
@@ -770,6 +786,7 @@ func (d *Dispatcher) handleOne(ctx context.Context, stop <-chan struct{}, msg ka
 				zap.Duration("window", d.retryWindow),
 				zap.String("group", d.group),
 				zap.Error(err))
+			span.SetStatus(codes.Error, string(reasonOf(class)))
 			return d.deadLetter(ctx, msg, msgLog, err, reasonOf(class))
 		}
 		inPlaceRetriesTotal.WithLabelValues(msg.Topic, d.group).Inc()
@@ -780,6 +797,8 @@ func (d *Dispatcher) handleOne(ctx context.Context, stop <-chan struct{}, msg ka
 		if !waitOrStop(delay, stop) {
 			// The process is shutting down. The message is not lost: nothing is
 			// committed, and Kafka redelivers it after the restart.
+			// A stop is not a fault: the status stays UNSET, as for
+			// ErrLeaveUncommitted, because the redelivered message may succeed.
 			span.AddEvent("shutdown during in-place retry")
 			msgLog.Warn("shutdown during in-place retry; leaving the message uncommitted",
 				zap.Int("partition", msg.Partition),
@@ -927,15 +946,22 @@ func (d *Dispatcher) deadLetter(ctx context.Context, msg kafka.Message, msgLog *
 
 // retryTier is the legacy WithRetry path for a retryable failure: forward to the
 // retry tier while the budget lasts, else dead-letter.
-func (d *Dispatcher) retryTier(ctx context.Context, msg kafka.Message, h envelope.Headers, msgLog *zap.Logger, cause error) error {
+func (d *Dispatcher) retryTier(ctx context.Context, span trace.Span, msg kafka.Message, h envelope.Headers, msgLog *zap.Logger, cause error) error {
 	retryCount := h.RetryCount()
 	if retryCount >= d.maxRetries {
+		// The tier's last hop dead-letters: this delivery ends here (go-common#112).
+		span.SetStatus(codes.Error, string(reasonOf(ClassRetryable)))
 		return d.deadLetter(ctx, msg, msgLog, cause, reasonOf(ClassRetryable))
 	}
+	// A hand-off does not end the delivery (the message comes back from the
+	// retry topic), so the status stays UNSET and an event marks the hop. The
+	// event is added only once the write succeeded: a failed write stops the
+	// consumer and the message is redelivered, so no hand-off happened.
 	next := kafkaCloneWithHeader(msg, envelope.HeaderRetryCount, fmt.Sprintf("%d", retryCount+1))
 	if werr := d.retry.WriteMessages(ctx, next); werr != nil {
 		return d.writeFailed(msg, msgLog, "retry", reasonMaxRetries, werr)
 	}
+	span.AddEvent("handed to the retry tier")
 	retriedTotal.WithLabelValues(msg.Topic, d.group).Inc()
 	d.commit(ctx, msg, msgLog)
 	return nil
