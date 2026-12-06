@@ -167,8 +167,9 @@ func NewClient(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error)
 	// No DNS TXT service-config lookup (`_grpc_config.<host>`). grpc-go's dns
 	// resolver makes it after the address lookup and reports the address only
 	// when it returns, so a fresh channel's first call waits for it. Where the
-	// TXT query goes unanswered (Docker's embedded DNS forwards that name to the
-	// upstream resolver), the wait outlasts the call's deadline: dev-setup#731.
+	// TXT query goes unanswered, the wait outlasts the call's deadline. That is
+	// a possible cause of dev-setup#731, not an established one: dev-setup's
+	// probe measured the lookup from fresh compose containers at under 2 ms.
 	// No fleet service publishes a service config in DNS; one set with
 	// grpc.WithDefaultServiceConfig still applies.
 	all = append(all, grpc.WithDisableServiceConfig())

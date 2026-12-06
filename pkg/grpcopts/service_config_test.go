@@ -15,7 +15,8 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
 
-// TestNewClient_FirstCallDoesNotWaitForATXTServiceConfig pins dev-setup#731.
+// TestNewClient_FirstCallDoesNotWaitForATXTServiceConfig covers the mechanism
+// suspected in dev-setup#731 (a possible cause, not an established one).
 // grpc-go's dns resolver looks up a TXT service config (`_grpc_config.<host>`)
 // after the address and reports the address only when that lookup returns. The
 // local DNS server below answers the A query at once and never answers TXT, as
