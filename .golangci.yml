@@ -29,3 +29,16 @@ linters:
         linters:
           - revive
         text: "var-naming: avoid package names that conflict"
+
+# Formatting (go-common#167): `golangci-lint run` reports every file that
+# `gofmt -l` lists, so an unformatted file fails `make lint` and CI.
+# simplify: false keeps this to plain gofmt. golangci-lint's default (true)
+# would also demand the `gofmt -s` rewrites, a separate style rule.
+# Keep this section identical in .golangci.yml and .golangci.strict.yml
+# (TestBothConfigsRunTheSameFormatters).
+formatters:
+  enable:
+    - gofmt
+  settings:
+    gofmt:
+      simplify: false
