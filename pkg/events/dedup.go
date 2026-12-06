@@ -190,6 +190,15 @@ func (d *PostgresDeduplicator) processed(ctx context.Context, consumer, eventID 
 // (the primary key lets exactly one deliverer take the row; a concurrent second
 // delivery waits on the index until the first transaction ends). It reports
 // false when the event was already processed.
+//
+// That wait ends in false only at READ COMMITTED. At REPEATABLE READ or
+// SERIALIZABLE (WithIsolationLevel) the committed row is not in the second
+// delivery's snapshot, so its ON CONFLICT DO NOTHING fails with a serialization
+// failure (40001) instead, returned as ReasonDedupFailed. The dispatcher
+// retries it in place (or on the legacy retry tier where WithRetry is wired);
+// the new transaction sees the row and the claim reports false, a dedup hit.
+// Nothing is lost or run twice, but the race counts in
+// events_consumer_handler_failures_total and logs a retry.
 func (d *PostgresDeduplicator) claim(ctx context.Context, tx pgx.Tx, consumer, eventID string) (bool, error) {
 	const insert = `
 		INSERT INTO processed_events (consumer, event_id, processed_at)
