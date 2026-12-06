@@ -19,7 +19,7 @@ func addTextSeeds(f *testing.F) {
 		"\u202Eevil", "a\u2028b", "\U0001F469\u200D\U0001F4BB", "\uFEFF\u200B",
 		"\uFE0F", "\u3164", "\xc3\x28", "абвгдеж", strings.Repeat("я", 40),
 		"большо\u0438\u0306", "\u0435\u0308ж", "\u0F40\u0F73", "a\u0323\u0302", "\u0306x",
-		"ё\u202Eabc\u202C", " \u2067abc\u2069x ", "\u202C\u2066a\u202Cb\u2069", "a\u202Eb\u2069", "\u06050",
+		"ё\u202Eabc\u202C", " \u2067abc\u2069x ", "\u202C\u2066a\u202Cb\u2069", "a\u202Eb\u2069", "\u06050", "a\U000E0067",
 	} {
 		f.Add(s, 8)
 	}
