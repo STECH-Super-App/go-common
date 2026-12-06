@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -57,20 +58,57 @@ const legacyClaimsTable = "processed_outbox_messages"
 type PostgresDeduplicator struct {
 	pool *pgxpool.Pool
 	log  *zap.Logger
+	// isoLevel is the isolation of every transaction process opens; "" is the
+	// database's default_transaction_isolation (WithIsolationLevel).
+	isoLevel pgx.TxIsoLevel
 
 	legacyMu     sync.Mutex
 	legacyKnown  bool
 	legacyExists bool
 }
 
+// DedupOption configures NewPostgresDeduplicator.
+type DedupOption func(*PostgresDeduplicator)
+
+// WithIsolationLevel sets the isolation level of the transaction the
+// deduplicator opens for each event: the one its claim, a HandleTx handler and
+// a HandlePrepared apply all run in. Without it that transaction runs at the
+// database's default_transaction_isolation, as every Begin does.
+//
+// The handler cannot set the level itself. The claim's INSERT is the
+// transaction's first statement, and Postgres refuses SET TRANSACTION
+// ISOLATION LEVEL after any query (go-common#163). A service that pins its own
+// write transactions to one level, whatever the server default, pins its
+// consumers here with the same level.
+//
+// level must be one of pgx.ReadUncommitted, pgx.ReadCommitted,
+// pgx.RepeatableRead or pgx.Serializable; NewPostgresDeduplicator panics on any
+// other value, the empty string included. At REPEATABLE READ and SERIALIZABLE a
+// write that meets a concurrent one fails with SQLSTATE 40001, which the
+// dispatcher retries in place like any other failure (events.Classify).
+func WithIsolationLevel(level pgx.TxIsoLevel) DedupOption {
+	return func(d *PostgresDeduplicator) {
+		switch level {
+		case pgx.ReadUncommitted, pgx.ReadCommitted, pgx.RepeatableRead, pgx.Serializable:
+			d.isoLevel = level
+		default:
+			panic(internalError(ReasonDedupFailed, fmt.Sprintf("events.NewPostgresDeduplicator: unknown isolation level %q: use pgx.ReadCommitted, pgx.RepeatableRead, pgx.Serializable or pgx.ReadUncommitted", string(level)), nil))
+		}
+	}
+}
+
 // NewPostgresDeduplicator builds the deduplicator over the service's own
 // database pool. It panics on a nil pool: a consumer without a database cannot
 // deduplicate, and the dispatcher must not start pretending it can.
-func NewPostgresDeduplicator(pool *pgxpool.Pool) *PostgresDeduplicator {
+func NewPostgresDeduplicator(pool *pgxpool.Pool, opts ...DedupOption) *PostgresDeduplicator {
 	if pool == nil {
 		panic(internalError(ReasonDedupFailed, "events.NewPostgresDeduplicator: pool is nil: a consumer needs a database for its processed_events table", nil))
 	}
-	return &PostgresDeduplicator{pool: pool, log: zap.NewNop()}
+	d := &PostgresDeduplicator{pool: pool, log: zap.NewNop()}
+	for _, opt := range opts {
+		opt(d)
+	}
+	return d
 }
 
 // Ready checks that the processed_events table exists, so a service whose
@@ -90,7 +128,8 @@ func (d *PostgresDeduplicator) Ready(ctx context.Context) error {
 }
 
 func (d *PostgresDeduplicator) process(ctx context.Context, consumer, eventID string, body func(context.Context, Tx) error) (bool, error) {
-	tx, err := d.pool.Begin(ctx)
+	// An empty IsoLevel leaves the level out of BEGIN, which is exactly Begin.
+	tx, err := d.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: d.isoLevel})
 	if err != nil {
 		return false, internalError(ReasonDedupFailed, "events dedup: begin transaction", err)
 	}
@@ -151,6 +190,15 @@ func (d *PostgresDeduplicator) processed(ctx context.Context, consumer, eventID 
 // (the primary key lets exactly one deliverer take the row; a concurrent second
 // delivery waits on the index until the first transaction ends). It reports
 // false when the event was already processed.
+//
+// That wait ends in false only at READ COMMITTED. At REPEATABLE READ or
+// SERIALIZABLE (WithIsolationLevel) the committed row is not in the second
+// delivery's snapshot, so its ON CONFLICT DO NOTHING fails with a serialization
+// failure (40001) instead, returned as ReasonDedupFailed. The dispatcher
+// retries it in place (or on the legacy retry tier where WithRetry is wired);
+// the new transaction sees the row and the claim reports false, a dedup hit.
+// Nothing is lost or run twice, but the race counts in
+// events_consumer_handler_failures_total and logs a retry.
 func (d *PostgresDeduplicator) claim(ctx context.Context, tx pgx.Tx, consumer, eventID string) (bool, error) {
 	const insert = `
 		INSERT INTO processed_events (consumer, event_id, processed_at)
