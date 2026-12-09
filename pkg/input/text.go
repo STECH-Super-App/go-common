@@ -57,10 +57,14 @@ func Line(raw string, maxRunes int, opts ...TextOpt) (string, *Failure) {
 //  2. trim leading/trailing whitespace (unicode.IsSpace), control characters
 //     (Cc) and the invisible format characters named in isInvisibleFormat —
 //     not the whole Cf category: an emoji tag ending a flag or an Arabic number
-//     sign starting a number stays;
+//     sign starting a number stays. Body never cuts a bidi pair in two: an
+//     edge control whose partner is inside the text is kept
+//     (trimEdgesKeepingBidiPairs, go-common#156);
 //  3. normalise to Unicode NFC, unless KeepForm — the trimmed, normalised string
 //     is what is checked, measured and returned;
-//  4. character rule → COMMON_TEXT_INVALID_CHARACTERS (Body allows TAB, LF, CR);
+//  4. character rule → COMMON_TEXT_INVALID_CHARACTERS (Body allows TAB, LF, CR,
+//     and the bidi embedding/override/isolate controls only in pairs closed
+//     within their own paragraph, go-common#170);
 //  5. blank → COMMON_TEXT_REQUIRED with Required(), else "";
 //  6. rune count > maxRunes → COMMON_TEXT_TOO_LONG, params {max}.
 //
@@ -98,6 +102,11 @@ func text(raw string, maxRunes int, multiLine bool, opts []TextOpt) (string, *Fa
 	}
 
 	v := trimEdges(raw)
+	if multiLine && hasUnbalancedBidi(v) {
+		// The trim may have cut a balanced pair in two (go-common#156). Line
+		// refuses every bidi control left inside, so only Body can gain.
+		v = trimEdgesKeepingBidiPairs(raw)
+	}
 	if !o.keepForm {
 		// NFC after the trim, as Email does. The order is safe. NFC never moves
 		// an edge-trimmed rune to an edge (TestText_OutputIsAnNFCFixedPointForEveryCodePoint:
@@ -134,6 +143,90 @@ func trimEdges(s string) string {
 
 func isEdgeTrimmed(r rune) bool {
 	return unicode.IsSpace(r) || unicode.Is(unicode.Cc, r) || isInvisibleFormat(r)
+}
+
+// trimEdgesKeepingBidiPairs is step 2 for a Body value whose plain trim left an
+// unpaired bidi control (go-common#156). trimEdges removes a pairing control at
+// an edge even when its partner is inside the text, so «ё» + RLO + «abc» + PDF,
+// a balanced text, lost its PDF and was refused as unbalanced, while the same
+// text with one more character after the PDF passed.
+//
+// It returns the shortest stretch of raw around the plainly trimmed text that
+// cuts no pair in two: while a control inside the stretch has its partner in a
+// trimmed edge, the stretch grows over that edge to take the partner in. The
+// pairs are matched the way hasUnbalancedBidi counts them: per family, a closer
+// takes the latest opener of its family still open, and at a paragraph end
+// whatever is still open stays unpaired (go-common#170), so no kept pair spans
+// a paragraph. Body would refuse a stretch holding such a pair anyway; the two
+// functions match the pairs alike so that neither relies on the other. So an
+// edge control with no partner is still trimmed, and so is a pair that lies
+// wholly in a trimmed edge or wraps the whole text. A control left unpaired
+// inside the stretch still makes it unbalanced, and Body refuses it as before.
+// When the stretch is balanced it is the shortest balanced stretch around the
+// trimmed text, since a balanced stretch never cuts a pair in two
+// (TestBody_EdgeTrimKeepsTheShortestBalancedStretch).
+//
+// Linear in len(raw): one pass matches the pairs, and the stretch looks at each
+// control once.
+func trimEdgesKeepingBidiPairs(raw string) string {
+	lo := len(raw) - len(strings.TrimLeftFunc(raw, isEdgeTrimmed))
+	hi := len(strings.TrimRightFunc(raw, isEdgeTrimmed))
+	if lo >= hi {
+		return ""
+	}
+
+	// Every pairing control in raw, in order, with the index of its partner;
+	// partner is -1 for a control nothing pairs with.
+	type control struct{ at, end, partner int }
+	var controls []control
+	var open [2][]int // indexes of the openers still open, per family
+	for i, r := range raw {
+		if isParagraphEnd(r) {
+			// What is still open here stays unpaired: a closer in a later
+			// paragraph closes nothing in this one (UAX #9 rule P1).
+			open[0], open[1] = open[0][:0], open[1][:0]
+			continue
+		}
+		family, opens, ok := bidiPairControl(r)
+		if !ok {
+			continue
+		}
+		c := control{at: i, end: i + utf8.RuneLen(r), partner: -1}
+		switch n := len(open[family]); {
+		case opens:
+			open[family] = append(open[family], len(controls))
+		case n > 0:
+			c.partner = open[family][n-1]
+			controls[c.partner].partner = len(controls)
+			open[family] = open[family][:n-1]
+		}
+		controls = append(controls, c)
+	}
+
+	// controls[first:next] are the controls inside raw[lo:hi] looked at so far.
+	first := 0
+	for first < len(controls) && controls[first].at < lo {
+		first++
+	}
+	next := first
+	takeIn := func(c control) {
+		if c.partner >= 0 {
+			lo = min(lo, controls[c.partner].at)
+			hi = max(hi, controls[c.partner].end)
+		}
+	}
+	for {
+		switch {
+		case first > 0 && controls[first-1].at >= lo:
+			first--
+			takeIn(controls[first])
+		case next < len(controls) && controls[next].at < hi:
+			takeIn(controls[next])
+			next++
+		default:
+			return raw[lo:hi]
+		}
+	}
 }
 
 // isInvisibleFormat is the named list of format (Cf) runes that draw nothing and
@@ -181,10 +274,10 @@ func hasForbiddenRune(s string, multiLine bool) bool {
 			return true
 		}
 	}
-	// Body takes bidi controls only in matched pairs (SL-19): an unclosed
-	// override such as RLO reverses everything after it, which lets a
-	// description display a phone number or a link backwards. Line refuses them
-	// outright above.
+	// Body takes bidi controls only in matched pairs, each closed within its own
+	// paragraph (SL-19, go-common#170): an unclosed override such as RLO
+	// reverses everything after it, which lets a description display a phone
+	// number or a link backwards. Line refuses them outright above.
 	return multiLine && hasUnbalancedBidi(s)
 }
 
@@ -193,27 +286,66 @@ func hasForbiddenRune(s string, multiLine bool) bool {
 // isolates (LRI, RLI, FSI closed by PDI). The two families are counted apart,
 // so an RLO closed by an isolate's PDI is still unbalanced. LRM and RLM are
 // marks, not openers, and are always allowed.
+//
+// A pair must close within its paragraph (go-common#170). The Unicode bidi
+// algorithm splits text into paragraphs at every paragraph end (UAX #9 rule
+// P1) and resolves each on its own: an override still open there ends there,
+// and a PDF on the next line closes nothing. So «Тел. » + RLO + «89001234567»
+// + LF + PDF has one RLO and one PDF, yet shows the number reversed on its
+// line. A counter that is not zero at a paragraph end is unbalanced. CR LF is
+// one break in the bidi algorithm and two here, which gives the same verdict:
+// every counter is zero after the CR or the text is already refused.
 func hasUnbalancedBidi(s string) bool {
-	var embeds, isolates int
+	var open [2]int // per family
 	for _, r := range s {
+		if isParagraphEnd(r) {
+			if open[0] != 0 || open[1] != 0 {
+				return true
+			}
+			continue
+		}
+		family, opens, ok := bidiPairControl(r)
 		switch {
-		case r >= 0x202A && r <= 0x202B, r == 0x202D, r == 0x202E:
-			embeds++
-		case r == 0x202C:
-			if embeds == 0 {
-				return true
-			}
-			embeds--
-		case r >= 0x2066 && r <= 0x2068:
-			isolates++
-		case r == 0x2069:
-			if isolates == 0 {
-				return true
-			}
-			isolates--
+		case !ok:
+		case opens:
+			open[family]++
+		case open[family] == 0:
+			return true
+		default:
+			open[family]--
 		}
 	}
-	return embeds != 0 || isolates != 0
+	return open[0] != 0 || open[1] != 0
+}
+
+// isParagraphEnd reports the runes that end a paragraph for the Unicode bidi
+// algorithm (bidi class B, UAX #9 rule P1) and that Body lets through: LF, CR
+// and U+2029 PARAGRAPH SEPARATOR. The other class-B runes, U+001C–U+001E and
+// U+0085 NEXT LINE, are Cc, which the character rule refuses in Body as in
+// Line, so a value holding one is refused before its bidi pairs matter
+// (TestBody_ParagraphEndsAreTheClassBRunesItTakes pins the set against the
+// bidi tables). U+2028 LINE SEPARATOR breaks a line but not a paragraph
+// (class WS), so a pair may span it.
+func isParagraphEnd(r rune) bool {
+	return r == '\n' || r == '\r' || r == 0x2029
+}
+
+// bidiPairControl sorts the bidi controls that must be paired into their two
+// families: family 0, the embeddings and overrides (LRE, RLE, LRO, RLO) that
+// PDF closes, and family 1, the isolates (LRI, RLI, FSI) that PDI closes. ok is
+// false for every other rune, LRM and RLM included.
+func bidiPairControl(r rune) (family int, opens, ok bool) {
+	switch {
+	case r >= 0x202A && r <= 0x202B, r == 0x202D, r == 0x202E:
+		return 0, true, true
+	case r == 0x202C:
+		return 0, false, true
+	case r >= 0x2066 && r <= 0x2068:
+		return 1, true, true
+	case r == 0x2069:
+		return 1, false, true
+	}
+	return 0, false, false
 }
 
 // isSingleLineDenied is sale-service's SINGLE_LINE_DENIED set
