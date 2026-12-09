@@ -5,14 +5,17 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
 )
 
 // TestNewClient_FirstCallDoesNotWaitForATXTServiceConfig covers the mechanism
@@ -101,4 +104,86 @@ func questionName(msg []byte) (name string, end int, ok bool) {
 		return "", 0, false
 	}
 	return name, i + 1, true
+}
+
+// TestNewClient_CodeSetServiceConfigStillApplies pins what NewClient's
+// grpc.WithDisableServiceConfig leaves alone: a service config the caller sets
+// with grpc.WithDefaultServiceConfig. grpc-go applies that default when service
+// configs are disabled (clientconn.go updateResolverStateAndUnlock, the
+// disableServiceConfig arm), and the fleet's retry policies ride on it
+// (chat-service's tenant client, machinery-service's media, tenant and user
+// clients, notification-service's chat and tenant clients, and more). The
+// server fails the first two attempts with UNAVAILABLE. With the retry policy
+// the call succeeds on the third attempt; without it the first UNAVAILABLE is
+// the answer, so the retry came from the code-set config and nothing else.
+func TestNewClient_CodeSetServiceConfigStillApplies(t *testing.T) {
+	const failures = 2
+	retryOnUnavailable := `{
+	  "methodConfig": [{
+	    "name": [{"service": "grpc.health.v1.Health", "method": "Check"}],
+	    "retryPolicy": {
+	      "maxAttempts": 4,
+	      "initialBackoff": "0.001s",
+	      "maxBackoff": "0.001s",
+	      "backoffMultiplier": 1.0,
+	      "retryableStatusCodes": ["UNAVAILABLE"]
+	    }
+	  }]
+	}`
+
+	cases := []struct {
+		name         string
+		opts         []grpc.DialOption
+		wantCode     codes.Code
+		wantAttempts int32
+	}{
+		{
+			name:         "the retry policy from grpc.WithDefaultServiceConfig retries past the failures",
+			opts:         []grpc.DialOption{grpc.WithDefaultServiceConfig(retryOnUnavailable)},
+			wantCode:     codes.OK,
+			wantAttempts: failures + 1,
+		},
+		{
+			name:         "without it the first UNAVAILABLE is the answer",
+			wantCode:     codes.Unavailable,
+			wantAttempts: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			health := &failingHealthServer{failures: failures}
+			lis, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			srv := grpc.NewServer()
+			healthpb.RegisterHealthServer(srv, health)
+			go func() { _ = srv.Serve(lis) }()
+			t.Cleanup(srv.Stop)
+
+			opts := append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, tc.opts...)
+			conn, err := NewClient(lis.Addr().String(), opts...)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = conn.Close() })
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, err = healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{})
+			require.Equal(t, tc.wantCode.String(), status.Code(err).String(), "call error: %v", err)
+			require.Equal(t, tc.wantAttempts, health.attempts.Load(), "attempts the server saw")
+		})
+	}
+}
+
+// failingHealthServer answers Check with UNAVAILABLE for its first failures
+// attempts and SERVING after that, counting every attempt it sees.
+type failingHealthServer struct {
+	healthpb.UnimplementedHealthServer
+	failures int32
+	attempts atomic.Int32
+}
+
+func (s *failingHealthServer) Check(context.Context, *healthpb.HealthCheckRequest) (*healthpb.HealthCheckResponse, error) {
+	if s.attempts.Add(1) <= s.failures {
+		return nil, status.Error(codes.Unavailable, "not yet")
+	}
+	return &healthpb.HealthCheckResponse{Status: healthpb.HealthCheckResponse_SERVING}, nil
 }
