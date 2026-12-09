@@ -80,12 +80,23 @@ func TestBody_KeepsWhatATakenInControlPairsWith(t *testing.T) {
 // leaves the text unbalanced; then the shortest stretch of the sent text around
 // it that is balanced, or a refusal when no stretch is. There is never a tie for
 // the shortest: a balanced stretch cuts no pair in two, so every balanced
-// stretch holds the shortest one. Checked for every text of up to 7 runes over
-// a letter, a space and an opener and closer of each family.
+// stretch holds the shortest one. Balanced is per paragraph (go-common#170): a
+// pair never spans a line break, so the pair-keeping trim never takes a partner
+// in over one either. Checked for every text of up to 7 runes over a letter, a
+// space, a line feed and an opener and closer of each family (960,800 texts).
 func TestBody_EdgeTrimKeepsTheShortestBalancedStretch(t *testing.T) {
-	alphabet := []rune{'a', ' ', 0x202B, 0x202C, 0x2067, 0x2069} // RLE, PDF, RLI, PDI
+	alphabet := []rune{'a', ' ', '\n', 0x202B, 0x202C, 0x2067, 0x2069} // RLE, PDF, RLI, PDI
 	var walk func(rs []rune)
 	walk = func(rs []rune) {
+		raw := string(rs)
+		// The trim grows the plainly trimmed text only to take partners in,
+		// and a partner is in the same paragraph, so what it adds holds no
+		// line feed. Checked on the trim itself: Body refuses a stretch with a
+		// pair across a paragraph end anyway, so Body alone cannot show it.
+		plain := strings.TrimFunc(raw, input.IsEdgeTrimmed)
+		if kept := input.TrimEdgesKeepingBidiPairs(raw); strings.Count(kept, "\n") != strings.Count(plain, "\n") {
+			t.Fatalf("trimEdgesKeepingBidiPairs(%+q) = %+q: took a partner in over a line feed (plain trim %+q)", raw, kept, plain)
+		}
 		want, ok, ambiguous := shortestBalancedStretch(rs)
 		if ambiguous {
 			t.Fatalf("%+q: two shortest balanced stretches", string(rs))
@@ -124,7 +135,7 @@ func shortestBalancedStretch(rs []rune) (want string, ok, ambiguous bool) {
 	for width := hi - lo; width <= len(rs); width++ {
 		found := -1
 		for s := max(0, hi-width); s <= lo && s+width <= len(rs); s++ {
-			if balancedBidi(rs[s : s+width]) {
+			if bidiBalanced(string(rs[s : s+width])) {
 				ambiguous = ambiguous || found >= 0
 				found = s
 			}
@@ -136,27 +147,32 @@ func shortestBalancedStretch(rs []rune) (want string, ok, ambiguous bool) {
 	return "", false, false
 }
 
-// balancedBidi: every PDF closes an open RLE and every PDI an open RLI, and
-// nothing is left open.
-func balancedBidi(rs []rune) bool {
-	embeds, isolates := 0, 0
-	for _, r := range rs {
-		switch r {
-		case 0x202B:
-			embeds++
-		case 0x2067:
-			isolates++
-		case 0x202C:
-			if embeds--; embeds < 0 {
+// bidiBalanced is the tests' own statement of the balance rule, for the oracle
+// above and the fuzz invariant: per family, every PDF closes an embedding or
+// override and every PDI an isolate still open in its paragraph, and nothing is
+// open at a paragraph end (LF, CR, U+2029; UAX #9 rule P1) or at the end.
+func bidiBalanced(s string) bool {
+	var open [2]int // embeddings and overrides; isolates
+	for _, r := range s {
+		family := 0
+		if r >= 0x2066 {
+			family = 1
+		}
+		switch {
+		case r == '\n' || r == '\r' || r == 0x2029:
+			if open != [2]int{} {
 				return false
 			}
-		case 0x2069:
-			if isolates--; isolates < 0 {
-				return false
-			}
+		case !isPairingBidiControl(r):
+		case isBidiOpener(r):
+			open[family]++
+		case open[family] == 0:
+			return false
+		default:
+			open[family]--
 		}
 	}
-	return embeds == 0 && isolates == 0
+	return open == [2]int{}
 }
 
 func TestBody_StillRefusesWhatStaysUnbalanced(t *testing.T) {
@@ -167,6 +183,20 @@ func TestBody_StillRefusesWhatStaysUnbalanced(t *testing.T) {
 		"a closer at the start, its opener inside":  pdf + "a" + rlo + "b",
 		"a stray closer inside a kept pair":         rli + "a" + pdf + "b" + pdi,
 		"an interior opener, no closer anywhere":    " a" + rle + "b ",
+		// go-common#170: a pair must close in its own paragraph. A closer on a
+		// later line closes nothing, so the opener reverses the rest of its line.
+		"RLO closed on the next line":                    "a" + rlo + "b\n" + pdf + "c",
+		"RLO closed on the next line, at the end":        "a" + rlo + "b\n" + pdf,
+		"RLI closed on the next line":                    "a" + rli + "b\n" + pdi + "c",
+		"RLI closed on the next line, at the end":        "a" + rli + "b\n" + pdi,
+		"RLO closed after a paragraph separator":         "a" + rlo + "b\u2029" + pdf + "c",
+		"RLO closed after a paragraph separator, at end": "a" + rlo + "b\u2029" + pdf,
+		"RLI closed after a paragraph separator":         "a" + rli + "b\u2029" + pdi + "c",
+		"RLO closed after a CR":                          "a" + rlo + "b\r" + pdf + "c",
+		"RLO closed after a CR LF":                       "a" + rlo + "b\r\n" + pdf + "c",
+		"a phone number reversed on its line":            "Тел. " + rlo + "89001234567\n" + pdf + ".",
+		"the same, the PDF ending the text":              "Тел. " + rlo + "89001234567\n" + pdf,
+		"a pair on one line, its opener again unclosed":  "a" + rlo + "b" + pdf + "\n" + rlo + "c\n" + pdf + "d",
 	} {
 		t.Run(name, func(t *testing.T) {
 			assertReason(t, "Body", bodyF(v), input.ReasonTextInvalidCharacters)

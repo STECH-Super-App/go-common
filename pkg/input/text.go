@@ -62,7 +62,9 @@ func Line(raw string, maxRunes int, opts ...TextOpt) (string, *Failure) {
 //     (trimEdgesKeepingBidiPairs, go-common#156);
 //  3. normalise to Unicode NFC, unless KeepForm — the trimmed, normalised string
 //     is what is checked, measured and returned;
-//  4. character rule → COMMON_TEXT_INVALID_CHARACTERS (Body allows TAB, LF, CR);
+//  4. character rule → COMMON_TEXT_INVALID_CHARACTERS (Body allows TAB, LF, CR,
+//     and the bidi embedding/override/isolate controls only in pairs closed
+//     within their own paragraph, go-common#170);
 //  5. blank → COMMON_TEXT_REQUIRED with Required(), else "";
 //  6. rune count > maxRunes → COMMON_TEXT_TOO_LONG, params {max}.
 //
@@ -153,12 +155,15 @@ func isEdgeTrimmed(r rune) bool {
 // cuts no pair in two: while a control inside the stretch has its partner in a
 // trimmed edge, the stretch grows over that edge to take the partner in. The
 // pairs are matched the way hasUnbalancedBidi counts them: per family, a closer
-// takes the latest opener of its family still open. So an edge control with no
-// partner is still trimmed, and so is a pair that lies wholly in a trimmed edge
-// or wraps the whole text. A control left unpaired inside the stretch still
-// makes it unbalanced, and Body refuses it as before. When the stretch is
-// balanced it is the shortest balanced stretch around the trimmed text, since a
-// balanced stretch never cuts a pair in two
+// takes the latest opener of its family still open, and at a paragraph end
+// whatever is still open stays unpaired (go-common#170), so no kept pair spans
+// a paragraph. Body would refuse a stretch holding such a pair anyway; the two
+// functions match the pairs alike so that neither relies on the other. So an
+// edge control with no partner is still trimmed, and so is a pair that lies
+// wholly in a trimmed edge or wraps the whole text. A control left unpaired
+// inside the stretch still makes it unbalanced, and Body refuses it as before.
+// When the stretch is balanced it is the shortest balanced stretch around the
+// trimmed text, since a balanced stretch never cuts a pair in two
 // (TestBody_EdgeTrimKeepsTheShortestBalancedStretch).
 //
 // Linear in len(raw): one pass matches the pairs, and the stretch looks at each
@@ -176,6 +181,12 @@ func trimEdgesKeepingBidiPairs(raw string) string {
 	var controls []control
 	var open [2][]int // indexes of the openers still open, per family
 	for i, r := range raw {
+		if isParagraphEnd(r) {
+			// What is still open here stays unpaired: a closer in a later
+			// paragraph closes nothing in this one (UAX #9 rule P1).
+			open[0], open[1] = open[0][:0], open[1][:0]
+			continue
+		}
 		family, opens, ok := bidiPairControl(r)
 		if !ok {
 			continue
@@ -263,10 +274,10 @@ func hasForbiddenRune(s string, multiLine bool) bool {
 			return true
 		}
 	}
-	// Body takes bidi controls only in matched pairs (SL-19): an unclosed
-	// override such as RLO reverses everything after it, which lets a
-	// description display a phone number or a link backwards. Line refuses them
-	// outright above.
+	// Body takes bidi controls only in matched pairs, each closed within its own
+	// paragraph (SL-19, go-common#170): an unclosed override such as RLO
+	// reverses everything after it, which lets a description display a phone
+	// number or a link backwards. Line refuses them outright above.
 	return multiLine && hasUnbalancedBidi(s)
 }
 
@@ -275,9 +286,24 @@ func hasForbiddenRune(s string, multiLine bool) bool {
 // isolates (LRI, RLI, FSI closed by PDI). The two families are counted apart,
 // so an RLO closed by an isolate's PDI is still unbalanced. LRM and RLM are
 // marks, not openers, and are always allowed.
+//
+// A pair must close within its paragraph (go-common#170). The Unicode bidi
+// algorithm splits text into paragraphs at every paragraph end (UAX #9 rule
+// P1) and resolves each on its own: an override still open there ends there,
+// and a PDF on the next line closes nothing. So «Тел. » + RLO + «89001234567»
+// + LF + PDF has one RLO and one PDF, yet shows the number reversed on its
+// line. A counter that is not zero at a paragraph end is unbalanced. CR LF is
+// one break in the bidi algorithm and two here, which gives the same verdict:
+// every counter is zero after the CR or the text is already refused.
 func hasUnbalancedBidi(s string) bool {
 	var open [2]int // per family
 	for _, r := range s {
+		if isParagraphEnd(r) {
+			if open[0] != 0 || open[1] != 0 {
+				return true
+			}
+			continue
+		}
 		family, opens, ok := bidiPairControl(r)
 		switch {
 		case !ok:
@@ -290,6 +316,18 @@ func hasUnbalancedBidi(s string) bool {
 		}
 	}
 	return open[0] != 0 || open[1] != 0
+}
+
+// isParagraphEnd reports the runes that end a paragraph for the Unicode bidi
+// algorithm (bidi class B, UAX #9 rule P1) and that Body lets through: LF, CR
+// and U+2029 PARAGRAPH SEPARATOR. The other class-B runes, U+001C–U+001E and
+// U+0085 NEXT LINE, are Cc, which the character rule refuses in Body as in
+// Line, so a value holding one is refused before its bidi pairs matter
+// (TestBody_ParagraphEndsAreTheClassBRunesItTakes pins the set against the
+// bidi tables). U+2028 LINE SEPARATOR breaks a line but not a paragraph
+// (class WS), so a pair may span it.
+func isParagraphEnd(r rune) bool {
+	return r == '\n' || r == '\r' || r == 0x2029
 }
 
 // bidiPairControl sorts the bidi controls that must be paired into their two

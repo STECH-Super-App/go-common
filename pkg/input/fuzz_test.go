@@ -20,6 +20,7 @@ func addTextSeeds(f *testing.F) {
 		"\uFE0F", "\u3164", "\xc3\x28", "абвгдеж", strings.Repeat("я", 40),
 		"большо\u0438\u0306", "\u0435\u0308ж", "\u0F40\u0F73", "a\u0323\u0302", "\u0306x",
 		"ё\u202Eabc\u202C", " \u2067abc\u2069x ", "\u202C\u2066a\u202Cb\u2069", "a\u202Eb\u2069", "\u06050", "a\U000E0067",
+		"a\u202Eb\n\u202Cc", "\u2067a\u2029\u2069b", "a\u202Bb\u202C\r\n\u202Bc\u202C",
 	} {
 		f.Add(s, 8)
 	}
@@ -127,6 +128,13 @@ func FuzzBody(f *testing.F) {
 		checkTextInvariants(t, "Body", raw, out, fail, maxRunes, true)
 		kept, keptFail := input.Body(raw, maxRunes, input.KeepForm())
 		checkKeepForm(t, "Body", raw, out, fail, kept, keptFail, maxRunes)
+		// Every pair Body keeps closes within its paragraph (SL-19,
+		// go-common#170), checked by the tests' own statement of the rule.
+		for _, v := range []string{out, kept} {
+			if !bidiBalanced(v) {
+				t.Fatalf("Body(%q): accepted %q, which has a bidi control unpaired in its paragraph", raw, v)
+			}
+		}
 	})
 }
 
