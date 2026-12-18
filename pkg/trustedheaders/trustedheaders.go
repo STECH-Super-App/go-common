@@ -53,6 +53,7 @@ func GatewayAsserted() []string {
 		auth.HeaderScope,
 		auth.HeaderPhone,
 		auth.HeaderTokenJTI,
+		auth.HeaderAgentID,
 		auth.HeaderAuthOutcome,
 		auth.HeaderAuthAction,
 		auth.HeaderAuthChecked,

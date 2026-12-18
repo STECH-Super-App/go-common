@@ -17,6 +17,12 @@ const (
 	HeaderPhone    = "X-Phone"
 	HeaderTokenJTI = "X-Token-JTI" //nolint:gosec // Request header: gateway → service, the verified token's JTI.
 
+	// HeaderAgentID names the agent (an AI assistant) that acted for the person
+	// in X-User-ID. The gateway writes it from a verified agent token only; on a
+	// person's own request it is absent. A service that records who did something
+	// may store it beside the user id.
+	HeaderAgentID = "X-Agent-ID"
+
 	// HeaderAuthOutcome is the internal request header the gateway sets to the
 	// classified token state (see signal.go Outcome* values). Trusted: stripped
 	// from inbound client requests at the gateway boundary.

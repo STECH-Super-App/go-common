@@ -46,7 +46,7 @@ func TestStripAtEdge_CarriesTheNamedHeaders(t *testing.T) {
 	assert.Subset(t, got, canon(
 		auth.HeaderUserID, auth.HeaderUserRoles, auth.HeaderUserName, auth.HeaderUserType, auth.HeaderAvatar,
 		auth.HeaderScope, auth.HeaderPhone, auth.HeaderTokenJTI, auth.HeaderAuthOutcome, auth.HeaderAuthAction,
-		auth.HeaderAuthChecked, auth.HeaderDeviceFingerprint,
+		auth.HeaderAuthChecked, auth.HeaderDeviceFingerprint, auth.HeaderAgentID,
 		authz.HeaderTenantMemberships, authz.HeaderTenantReadonlyMemberships, authz.HeaderTenantMembershipSince,
 		clientip.Header,
 		auth.HeaderRealIP, auth.HeaderForwardedFor,
@@ -76,6 +76,14 @@ func TestGatewayStated_IncludesAPIVersion(t *testing.T) {
 	h["x-api-version"] = []string{"3"}
 	trustedheaders.Strip(h)
 	assert.Empty(t, h, "a client's X-Api-Version, in any case, is deleted")
+}
+
+// X-Agent-ID says which agent acted for the person in X-User-ID. It is identity
+// proof, so the gateway's auth guard clears it on every request and writes it
+// for an agent token only.
+func TestGatewayAsserted_IncludesAgentID(t *testing.T) {
+	assert.Equal(t, "X-Agent-ID", auth.HeaderAgentID)
+	assert.True(t, slices.Contains(trustedheaders.GatewayAsserted(), http.CanonicalHeaderKey(auth.HeaderAgentID)))
 }
 
 func TestGatewayStated_IsCanonicalAndACopy(t *testing.T) {

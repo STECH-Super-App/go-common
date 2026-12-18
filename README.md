@@ -10,7 +10,9 @@ Shared library for STECH microservices.
 
 ### `pkg/auth` — token kind
 
-`Claims.Kind` (`t`, `omitempty`) says what kind of token this is: `TokenKindAccess` (`"a"`, full access token), `TokenKindRegistration` (`"r"`, phone-proof only, never a user identity) or `TokenKindConsent` (`"c"`). Empty means a token minted before the claim existed. auth-service stamps it; api-gateway is the only enforcer and decides which identity headers a kind may produce; no other service reads it. It is not `Type`, the user's type.
+`Claims.Kind` (`t`, `omitempty`) says what kind of token this is: `TokenKindAccess` (`"a"`, full access token), `TokenKindRegistration` (`"r"`, phone-proof only, never a user identity) `TokenKindConsent` (`"c"`), or `TokenKindAgent` (`"m"`, an AI assistant acting for the person in `sub`; `Claims.AgentID`, claim `agt`, names the assistant). Empty means a token minted before the claim existed. auth-service stamps it; api-gateway is the only enforcer and decides which identity headers a kind may produce; no other service reads it. It is not `Type`, the user's type.
+
+For an agent token the gateway also writes `X-Agent-ID` (`auth.HeaderAgentID`). The rights are the person's (`X-User-ID`, `X-User-Roles`), the actor is the agent; a service that keeps «who did this» may store both. On a person's own request the header is absent. agent-service turns the id into a name.
 
 ### `pkg/auth` — claims, identity headers, acting-tenant selector
 
