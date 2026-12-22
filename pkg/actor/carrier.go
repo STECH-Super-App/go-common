@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strings"
 
-	eventsv1 "github.com/STECH-Super-App/gen-go-lib/proto/events/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 )
@@ -23,7 +22,7 @@ const (
 var headers = [...]string{HeaderKind, HeaderUserID, HeaderAgentID, HeaderJob}
 
 func (a Actor) values() [len(headers)]string {
-	return [...]string{a.kind.String(), a.userID, a.agentID, a.job}
+	return [...]string{string(a.kind), a.userID, a.agentID, a.job}
 }
 
 // InjectHTTP writes the actor of ctx on an internal HTTP request to another
@@ -87,6 +86,6 @@ func fromIncoming(ctx context.Context) (Actor, bool) {
 			return Actor{}, false
 		}
 	}
-	a, err := build(eventsv1.ActorKind(eventsv1.ActorKind_value[got[0]]), got[1], got[2], got[3])
+	a, err := Parse(Kind(got[0]), got[1], got[2], got[3])
 	return a, err == nil
 }

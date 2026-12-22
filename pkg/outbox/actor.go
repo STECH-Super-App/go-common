@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/STECH-Super-App/go-common/pkg/actor"
+	"github.com/STECH-Super-App/go-common/pkg/actor/actorpb"
 )
 
 // EnvActorMissing says what PublishProto does with a domain event published from
@@ -60,6 +61,6 @@ func (p *Publisher) stampActor(ctx context.Context, msg proto.Message) (proto.Me
 		return nil, internalError(ReasonActorMissing, "outbox: "+name+" published from a context without an actor", nil)
 	}
 	stamped := proto.Clone(msg)
-	stamped.ProtoReflect().Set(fd, protoreflect.ValueOfMessage(a.Proto().ProtoReflect()))
+	stamped.ProtoReflect().Set(fd, protoreflect.ValueOfMessage(actorpb.ToProto(a).ProtoReflect()))
 	return stamped, nil
 }

@@ -3,6 +3,10 @@
 // (events.v1.Actor); outbox.PublishProto takes it from the context, so a use
 // case never fills it by hand.
 //
+// This package must not import gen-go-lib: middleware, grpcopts and
+// trustedheaders build on it, so services without any proto would need the
+// private repo to compile. The wire form is in actorpb.
+//
 // Where the context gets it:
 //   - a REST request: middleware.AuthMiddleware / OptionalAuthMiddleware;
 //   - a gRPC call: UnaryClientInterceptor (in grpcopts.NewClient) and
@@ -19,7 +23,6 @@ import (
 	"net/http"
 	"regexp"
 
-	eventsv1 "github.com/STECH-Super-App/gen-go-lib/proto/events/v1"
 	"github.com/google/uuid"
 
 	"github.com/STECH-Super-App/go-common/pkg/errors"
@@ -29,10 +32,20 @@ import (
 // come from a verified token or our own database, never from client input.
 const ReasonInvalid = "COMMON_ACTOR_INVALID"
 
+// Kind says what an actor is. The values are the names of events.v1.ActorKind
+// (actorpb's test pins them).
+type Kind string
+
+const (
+	KindPerson Kind = "ACTOR_KIND_PERSON"
+	KindAgent  Kind = "ACTOR_KIND_AGENT"
+	KindSystem Kind = "ACTOR_KIND_SYSTEM"
+)
+
 // Actor is who did it. The zero value is not an actor; build one with Person,
 // Agent or System.
 type Actor struct {
-	kind    eventsv1.ActorKind
+	kind    Kind
 	userID  string
 	agentID string
 	job     string
@@ -45,7 +58,7 @@ func Person(userID string) (Actor, error) {
 	if err != nil {
 		return Actor{}, err
 	}
-	return Actor{kind: eventsv1.ActorKind_ACTOR_KIND_PERSON, userID: id}, nil
+	return Actor{kind: KindPerson, userID: id}, nil
 }
 
 // Agent is an AI agent acting for a person.
@@ -58,7 +71,7 @@ func Agent(agentID, forUserID string) (Actor, error) {
 	if err != nil {
 		return Actor{}, err
 	}
-	return Actor{kind: eventsv1.ActorKind_ACTOR_KIND_AGENT, userID: user, agentID: agent}, nil
+	return Actor{kind: KindAgent, userID: user, agentID: agent}, nil
 }
 
 var jobName = regexp.MustCompile(`^[a-z0-9-]+\.[a-z0-9-]+$`)
@@ -70,11 +83,11 @@ func System(job string) Actor {
 	if !jobName.MatchString(job) {
 		panic(`actor.System: job must look like "order-service.rent-deadlines", got "` + job + `"`)
 	}
-	return Actor{kind: eventsv1.ActorKind_ACTOR_KIND_SYSTEM, job: job}
+	return Actor{kind: KindSystem, job: job}
 }
 
 // Kind is the kind of the actor.
-func (a Actor) Kind() eventsv1.ActorKind { return a.kind }
+func (a Actor) Kind() Kind { return a.kind }
 
 // UserID is the person, or the person an agent acts for; empty for a job.
 func (a Actor) UserID() string { return a.userID }
@@ -85,26 +98,18 @@ func (a Actor) AgentID() string { return a.agentID }
 // Job is the job name; empty unless the actor is the system.
 func (a Actor) Job() string { return a.job }
 
-// Proto is the wire form.
-func (a Actor) Proto() *eventsv1.Actor {
-	return &eventsv1.Actor{Kind: a.kind, UserId: a.userID, AgentId: a.agentID, Job: a.job}
-}
-
-// FromProto reads the wire form and refuses anything the constructors would.
-func FromProto(p *eventsv1.Actor) (Actor, error) {
-	return build(p.GetKind(), p.GetUserId(), p.GetAgentId(), p.GetJob())
-}
-
-func build(kind eventsv1.ActorKind, userID, agentID, job string) (Actor, error) {
+// Parse builds an actor from its parts, as they travel between services, and
+// refuses anything the constructors would.
+func Parse(kind Kind, userID, agentID, job string) (Actor, error) {
 	switch {
-	case kind == eventsv1.ActorKind_ACTOR_KIND_PERSON && agentID == "" && job == "":
+	case kind == KindPerson && agentID == "" && job == "":
 		return Person(userID)
-	case kind == eventsv1.ActorKind_ACTOR_KIND_AGENT && job == "":
+	case kind == KindAgent && job == "":
 		return Agent(agentID, userID)
-	case kind == eventsv1.ActorKind_ACTOR_KIND_SYSTEM && userID == "" && agentID == "" && jobName.MatchString(job):
+	case kind == KindSystem && userID == "" && agentID == "" && jobName.MatchString(job):
 		return System(job), nil
 	}
-	return Actor{}, invalid("kind " + kind.String() + " does not fit the other fields")
+	return Actor{}, invalid("kind " + string(kind) + " does not fit the other fields")
 }
 
 type contextKey struct{}
@@ -117,7 +122,7 @@ func With(ctx context.Context, a Actor) context.Context {
 // From returns the actor of ctx.
 func From(ctx context.Context) (Actor, bool) {
 	a, ok := ctx.Value(contextKey{}).(Actor)
-	return a, ok && a.kind != eventsv1.ActorKind_ACTOR_KIND_UNSPECIFIED
+	return a, ok && a.kind != ""
 }
 
 func requireUUID(what, value string) (string, error) {

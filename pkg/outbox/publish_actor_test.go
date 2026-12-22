@@ -15,6 +15,7 @@ import (
 	salev1 "github.com/STECH-Super-App/gen-go-lib/proto/events/sale/v1"
 	usersv1 "github.com/STECH-Super-App/gen-go-lib/proto/events/users/v1"
 	"github.com/STECH-Super-App/go-common/pkg/actor"
+	"github.com/STECH-Super-App/go-common/pkg/actor/actorpb"
 	"github.com/STECH-Super-App/go-common/pkg/actor/actortest"
 	"github.com/STECH-Super-App/go-common/pkg/errors"
 	"github.com/STECH-Super-App/go-common/pkg/metrics"
@@ -97,7 +98,7 @@ func TestPublishProto_CountModePublishesAndCounts(t *testing.T) {
 func TestPublishProto_RefusesHandSetActorAndAMessageWithoutTheField(t *testing.T) {
 	for _, mode := range []string{"", "refuse", "count"} {
 		t.Setenv(outbox.EnvActorMissing, mode)
-		_, err := publish(actortest.Context(t), &usersv1.UserUpdated{Actor: actor.System("a.b").Proto()})
+		_, err := publish(actortest.Context(t), &usersv1.UserUpdated{Actor: actorpb.ToProto(actor.System("a.b"))})
 		requireReason(t, err, outbox.ReasonPublishInvalid)
 		_, err = publish(actortest.Context(t), wrapperspb.String("x"))
 		requireReason(t, err, outbox.ReasonActorFieldMissing)

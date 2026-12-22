@@ -565,6 +565,7 @@ Who did it: every domain event carries `events.v1.Actor actor = 1000`, a person,
 - **`OUTBOX_ACTOR_MISSING`**: `refuse` (default) or `count`, which publishes without an actor and counts `outbox_actor_missing_total{event_type}`. `count` is for the rollout on an environment with real clients only. Another value panics at start.
 - **Decoding** drops a top-level `actor` whose JSON type does not fit the field: on the listing events the name changed from an enum to this message, so producers, consumers and replays may disagree in any order.
 - **Tests:** `actortest.Context(t)`.
+- **`pkg/actor` never imports gen-go-lib** (a test pins it): the gateway and the services without protos build on `middleware`, `httpserver` and `grpcopts`, and have no access to that private repo. The wire form is `pkg/actor/actorpb` (`ToProto`, `FromProto`).
 
 ### `pkg/outbox`
 Transactional Outbox Pattern: an event is written in the **same transaction** as the state change it describes, and a relay forwards it to Kafka. At-least-once; the consumer's deduplicator (`pkg/events`) makes the repeat harmless.

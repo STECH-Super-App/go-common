@@ -3,14 +3,13 @@ package actor_test
 import (
 	"context"
 	"net/http"
+	"os/exec"
 	"testing"
 
-	eventsv1 "github.com/STECH-Super-App/gen-go-lib/proto/events/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/STECH-Super-App/go-common/pkg/actor"
 	"github.com/STECH-Super-App/go-common/pkg/errors"
@@ -62,28 +61,18 @@ func TestSystem_PanicsOnBadName(t *testing.T) {
 	}
 }
 
-func TestProtoRoundTrip(t *testing.T) {
-	for _, want := range []actor.Actor{person(t), agent(t), actor.System("a.b")} {
-		got, err := actor.FromProto(want.Proto())
-		require.NoError(t, err)
-		assert.Equal(t, want, got)
+// Services without any proto build on these packages; gen-go-lib is private, so
+// needing it would break their lint and image builds.
+func TestPackagesEveryServiceUses_DoNotNeedGenGoLib(t *testing.T) {
+	const module = "github.com/STECH-Super-App/go-common/pkg/"
+	args := []string{"list", "-deps"}
+	for _, pkg := range []string{"actor", "trustedheaders", "middleware", "httpserver", "grpcopts"} {
+		args = append(args, module+pkg)
 	}
-	assert.True(t, proto.Equal(&eventsv1.Actor{
-		Kind: eventsv1.ActorKind_ACTOR_KIND_AGENT, UserId: userID, AgentId: agentID,
-	}, agent(t).Proto()))
-}
-
-func TestFromProto_RefusesWhatNoConstructorBuilds(t *testing.T) {
-	for _, p := range []*eventsv1.Actor{
-		nil, {},
-		{UserId: userID},
-		{Kind: eventsv1.ActorKind_ACTOR_KIND_PERSON, UserId: userID, AgentId: agentID},
-		{Kind: eventsv1.ActorKind_ACTOR_KIND_SYSTEM, Job: "x"},
-		{Kind: 99, UserId: userID},
-	} {
-		_, err := actor.FromProto(p)
-		assertInvalid(t, err)
-	}
+	deps, err := exec.Command("go", args...).Output()
+	require.NoError(t, err)
+	assert.Contains(t, string(deps), module+"actor\n")
+	assert.NotContains(t, string(deps), "STECH-Super-App/gen-go-lib")
 }
 
 func TestFrom_EmptyContextAndZeroValue(t *testing.T) {

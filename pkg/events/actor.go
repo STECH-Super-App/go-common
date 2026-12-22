@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/STECH-Super-App/go-common/pkg/actor"
+	"github.com/STECH-Super-App/go-common/pkg/actor/actorpb"
 )
 
 const actorKey = "actor"
@@ -28,7 +29,7 @@ func (d *Dispatcher) causeActor(msg kafka.Message, eventType string) actor.Actor
 	if json.Unmarshal(msg.Value, &body) == nil && isObject(body.Actor) {
 		wire := &eventsv1.Actor{}
 		if (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body.Actor, wire) == nil {
-			if a, err := actor.FromProto(wire); err == nil {
+			if a, err := actorpb.FromProto(wire); err == nil {
 				return a
 			}
 		}
