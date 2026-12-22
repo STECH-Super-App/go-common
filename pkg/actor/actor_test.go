@@ -94,7 +94,7 @@ func TestFrom_EmptyContextAndZeroValue(t *testing.T) {
 }
 
 // overGRPC sends ctx through the client and the server interceptor.
-func overGRPC(t *testing.T, ctx context.Context) (metadata.MD, actor.Actor, bool) {
+func overGRPC(ctx context.Context, t *testing.T) (metadata.MD, actor.Actor, bool) {
 	t.Helper()
 	var sent metadata.MD
 	err := actor.UnaryClientInterceptor()(ctx, "/m", nil, nil, nil,
@@ -123,7 +123,7 @@ func received(t *testing.T, md metadata.MD) (got actor.Actor, ok bool) {
 
 func TestGRPC_CarriesTheActor(t *testing.T) {
 	for _, want := range []actor.Actor{person(t), agent(t), actor.System("a.b")} {
-		_, got, ok := overGRPC(t, actor.With(context.Background(), want))
+		_, got, ok := overGRPC(actor.With(context.Background(), want), t)
 		require.True(t, ok)
 		assert.Equal(t, want, got)
 	}
@@ -132,12 +132,12 @@ func TestGRPC_CarriesTheActor(t *testing.T) {
 func TestGRPC_OverwritesHandWrittenMetadata(t *testing.T) {
 	ctx := metadata.AppendToOutgoingContext(context.Background(), "x-actor-job", "evil.job", "x-other", "kept")
 
-	sent, _, ok := overGRPC(t, ctx)
+	sent, _, ok := overGRPC(ctx, t)
 	assert.False(t, ok)
 	assert.Empty(t, sent.Get("x-actor-job"))
 	assert.Equal(t, []string{"kept"}, sent.Get("x-other"))
 
-	_, got, ok := overGRPC(t, actor.With(ctx, person(t)))
+	_, got, ok := overGRPC(actor.With(ctx, person(t)), t)
 	require.True(t, ok)
 	assert.Equal(t, person(t), got)
 }
