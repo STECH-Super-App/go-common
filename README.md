@@ -562,7 +562,7 @@ Who did it: every domain event carries `events.v1.Actor actor = 1000`, a person,
 
 - **Naming a job:** `<service>.<job>`, lower-case letters, digits and hyphens, a constant. `System` panics on anything else, so declare it as a package-level variable. State it in the timer, never inside a function that an administrator's request also calls.
 - **Refusals (all 500):** `COMMON_OUTBOX_ACTOR_MISSING` (no actor in the context), `COMMON_OUTBOX_ACTOR_FIELD_MISSING` (the proto has no such field), `COMMON_OUTBOX_PUBLISH_INVALID` (set by hand), `COMMON_ACTOR_INVALID`. Notification directives (`events.notification.*`) name no actor.
-- **`OUTBOX_ACTOR_MISSING`**: `refuse` (default) or `count`, which publishes without an actor and counts `outbox_actor_missing_total{event_type}`. `count` is for the rollout on an environment with real clients only. Another value panics at start.
+- **`OUTBOX_ACTOR_MISSING`**: `refuse` (default) or `count`, which publishes without an actor. Both count `outbox_actor_missing_total{event_type}`. `count` is for the rollout on an environment with real clients only. Another value panics at start.
 - **Decoding** drops a top-level `actor` whose JSON type does not fit the field: on the listing events the name changed from an enum to this message, so producers, consumers and replays may disagree in any order.
 - **Tests:** `actortest.Context(t)`.
 - **`pkg/actor` never imports gen-go-lib** (a test pins it): the gateway and the services without protos build on `middleware`, `httpserver` and `grpcopts`, and have no access to that private repo. The wire form is `pkg/actor/actorpb` (`ToProto`, `FromProto`).

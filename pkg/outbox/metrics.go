@@ -51,11 +51,11 @@ var (
 		Help: "Relay attempts that ended in an error: a topic forward (claim, Kafka write or mark) or the topic list.",
 	})
 
-	// actorMissing moves only under EnvActorMissing=count: each increment is an
-	// event that would be refused in the default mode.
+	// actorMissing moves in both modes of EnvActorMissing, so a refusal behind a
+	// gRPC "internal error" is still visible with its event type.
 	actorMissing = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "outbox_actor_missing_total",
-		Help: "Domain events published without an actor (OUTBOX_ACTOR_MISSING=count), by event type.",
+		Help: "Domain events published from a context without an actor, by event type: refused, or sent without one under OUTBOX_ACTOR_MISSING=count.",
 	}, []string{"event_type"})
 
 	reapedEvents = prometheus.NewCounter(prometheus.CounterOpts{

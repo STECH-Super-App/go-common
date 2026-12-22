@@ -15,7 +15,7 @@ import (
 
 // EnvActorMissing says what PublishProto does with a domain event published from
 // a context without an actor: "refuse" (the default) fails the write with
-// ReasonActorMissing; "count" publishes it without an actor and increments
+// ReasonActorMissing; "count" publishes it without an actor. Both increment
 // outbox_actor_missing_total. "count" exists only for the rollout on an
 // environment with real clients.
 const EnvActorMissing = "OUTBOX_ACTOR_MISSING"
@@ -54,8 +54,8 @@ func (p *Publisher) stampActor(ctx context.Context, msg proto.Message) (proto.Me
 	}
 	a, ok := actor.From(ctx)
 	if !ok {
+		actorMissing.WithLabelValues(name).Inc()
 		if p.countNoActor {
-			actorMissing.WithLabelValues(name).Inc()
 			return msg, nil
 		}
 		return nil, internalError(ReasonActorMissing, "outbox: "+name+" published from a context without an actor", nil)

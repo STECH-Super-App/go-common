@@ -81,9 +81,11 @@ func TestPublishProto_StampsTheContextActor(t *testing.T) {
 }
 
 func TestPublishProto_RefusesWithoutActor(t *testing.T) {
+	before := missing(t)
 	store, err := publish(context.Background(), &usersv1.UserUpdated{UserId: "u1"})
 	requireReason(t, err, outbox.ReasonActorMissing)
 	assert.Empty(t, store.Messages)
+	assert.InDelta(t, before+1, missing(t), 0, "a refusal is counted too")
 }
 
 func TestPublishProto_CountModePublishesAndCounts(t *testing.T) {
