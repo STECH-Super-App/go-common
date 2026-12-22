@@ -36,6 +36,7 @@ const ReasonInvalid = "COMMON_ACTOR_INVALID"
 // (actorpb's test pins them).
 type Kind string
 
+// The kinds of actor; the empty Kind is none.
 const (
 	KindPerson Kind = "ACTOR_KIND_PERSON"
 	KindAgent  Kind = "ACTOR_KIND_AGENT"
