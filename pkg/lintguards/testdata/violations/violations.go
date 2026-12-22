@@ -113,6 +113,8 @@ func outboxSQL() string {
 	return "SELECT id FROM outbox_messages WHERE status = 'pending'" // lintguards: hand-rolled outbox access
 }
 
+var handBuiltRow = outbox.Message{} // lintguards: hand-built outbox row
+
 func memoryDedup() events.Deduplicator {
 	return events.NewMemoryDeduplicator() // want forbidigo: NewMemoryDeduplicator; lintguards: in-memory deduplicator
 }

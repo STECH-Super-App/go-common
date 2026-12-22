@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	usersv1 "github.com/STECH-Super-App/gen-go-lib/proto/events/users/v1"
+	"github.com/STECH-Super-App/go-common/pkg/actor/actortest"
 	"github.com/STECH-Super-App/go-common/pkg/envelope"
 	"github.com/STECH-Super-App/go-common/pkg/outbox"
 )
@@ -35,7 +36,7 @@ func sampledContext(t *testing.T) (context.Context, trace.TraceID, trace.SpanID)
 	spanID, err := trace.SpanIDFromHex("00f067aa0ba902b7")
 	require.NoError(t, err)
 
-	ctx := trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+	ctx := trace.ContextWithSpanContext(actortest.Context(t), trace.NewSpanContext(trace.SpanContextConfig{
 		TraceID:    traceID,
 		SpanID:     spanID,
 		TraceFlags: trace.FlagsSampled,
@@ -83,7 +84,7 @@ func TestPublishProto_NoSpanNoTraceparent(t *testing.T) {
 	store := outbox.NewTestStore()
 	pub := outbox.NewPublisher(store, "user.events")
 
-	require.NoError(t, pub.PublishProto(context.Background(), nil, outbox.PublishProtoOptions{
+	require.NoError(t, pub.PublishProto(actortest.Context(t), nil, outbox.PublishProtoOptions{
 		AggregateType: "user",
 		AggregateID:   "u1",
 		Message:       &usersv1.UserRegistered{UserId: "u1", Name: "Alice"},

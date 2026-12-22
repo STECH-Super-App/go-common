@@ -200,6 +200,16 @@ func HandRolledOutbox() Rule {
 	}
 }
 
+// OutboxMessageLiterals bans outbox.Message{...}: a row built by hand skips what
+// PublishProto guarantees (the actor, the envelope headers, the size limit).
+func OutboxMessageLiterals() Rule {
+	return Rule{
+		Name:             "hand-built outbox row",
+		Message:          "publish with outbox.Publisher.PublishProto (PublishProtoOptions.Key sets another Kafka key)",
+		CompositeLiteral: &TypeRef{ImportPath: "github.com/STECH-Super-App/go-common/pkg/outbox", Name: "Message"},
+	}
+}
+
 // MemoryDeduplicator bans events.NewMemoryDeduplicator in non-test code. The
 // in-memory deduplicator forgets on restart and gives handlers no transaction;
 // it exists for unit tests (whose files this scan skips).
@@ -273,7 +283,7 @@ func DefaultRules() []Rule {
 	return []Rule{
 		KafkaWriterLiterals(), HTTPClientLiterals(), ClientAddressHeaderLiterals(),
 		IdempotencyKeyHeaderLiterals(), HandRolledIdempotencyTables(),
-		HandRolledDeduplicator(), HandRolledOutbox(), MemoryDeduplicator(),
+		HandRolledDeduplicator(), HandRolledOutbox(), OutboxMessageLiterals(), MemoryDeduplicator(),
 		APIVersionHeaderReads(), VersionSegmentInRoutes(),
 	}
 }

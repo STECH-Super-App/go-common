@@ -51,6 +51,13 @@ var (
 		Help: "Relay attempts that ended in an error: a topic forward (claim, Kafka write or mark) or the topic list.",
 	})
 
+	// actorMissing moves only under EnvActorMissing=count: each increment is an
+	// event that would be refused in the default mode.
+	actorMissing = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "outbox_actor_missing_total",
+		Help: "Domain events published without an actor (OUTBOX_ACTOR_MISSING=count), by event type.",
+	}, []string{"event_type"})
+
 	reapedEvents = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "outbox_reaped_events_total",
 		Help: "Sent outbox rows deleted by the reaper after the retention window.",
@@ -108,6 +115,7 @@ func init() {
 		relayedEvents,
 		relayErrors,
 		reapedEvents,
+		actorMissing,
 		topicPendingMessages,
 		topicOldestPendingAge,
 		topicRelayedEvents,

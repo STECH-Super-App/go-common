@@ -10,7 +10,7 @@ require (
 )
 
 require (
-	github.com/STECH-Super-App/gen-go-lib v0.0.0-20261113093524-cd5fd18f1edc
+	github.com/STECH-Super-App/gen-go-lib v0.0.0-20261222060028-51b4413609c3
 	github.com/google/uuid v1.6.0
 	github.com/joho/godotenv v1.5.1
 	github.com/labstack/echo/v4 v4.15.1

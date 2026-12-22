@@ -199,3 +199,11 @@ func TestEveryTrustedHeaderConstantIsClassified(t *testing.T) {
 		}
 	}
 }
+
+func TestStrip_RemovesTheInternalActorHeaders(t *testing.T) {
+	h := http.Header{"x-actor-kind": {"ACTOR_KIND_SYSTEM"}, "X-ACTOR-JOB": {"a.b"}, "X-Actor-User-Id": {"u"}, "X-Actor-Agent-Id": {"a"}}
+	trustedheaders.Strip(h)
+	if len(h) != 0 {
+		t.Errorf("left after Strip: %v", h)
+	}
+}
