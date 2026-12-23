@@ -1,7 +1,6 @@
 package outbox_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -10,6 +9,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	usersv1 "github.com/STECH-Super-App/gen-go-lib/proto/events/users/v1"
+	"github.com/STECH-Super-App/go-common/pkg/actor/actortest"
 	"github.com/STECH-Super-App/go-common/pkg/envelope"
 	"github.com/STECH-Super-App/go-common/pkg/outbox"
 )
@@ -19,7 +19,7 @@ func TestPublishProto_injectsAllEnvelopeHeaders(t *testing.T) {
 	pub := outbox.NewPublisher(store, "user.events")
 
 	evt := &usersv1.UserRegistered{UserId: "u1", Name: "Alice"}
-	err := pub.PublishProto(context.Background(), nil, outbox.PublishProtoOptions{
+	err := pub.PublishProto(actortest.Context(t), nil, outbox.PublishProtoOptions{
 		AggregateType: "user",
 		AggregateID:   "u1",
 		Message:       evt,
@@ -94,7 +94,7 @@ func TestPublishProto_explicitEventIDUsed(t *testing.T) {
 	pub := outbox.NewPublisher(store, "user.events")
 
 	explicit := uuid.NewString()
-	err := pub.PublishProto(context.Background(), nil, outbox.PublishProtoOptions{
+	err := pub.PublishProto(actortest.Context(t), nil, outbox.PublishProtoOptions{
 		AggregateType: "user",
 		AggregateID:   "u1",
 		Message:       &usersv1.UserRegistered{UserId: "u1"},
@@ -117,7 +117,7 @@ func TestPublishProto_explicitEventIDUsed(t *testing.T) {
 func TestPublishProto_customTopicOverride(t *testing.T) {
 	store := outbox.NewTestStore()
 	pub := outbox.NewPublisher(store, "user.events")
-	err := pub.PublishProto(context.Background(), nil, outbox.PublishProtoOptions{
+	err := pub.PublishProto(actortest.Context(t), nil, outbox.PublishProtoOptions{
 		AggregateType: "user",
 		AggregateID:   "u1",
 		Message:       &usersv1.UserRegistered{UserId: "u1"},
@@ -134,7 +134,7 @@ func TestPublishProto_customTopicOverride(t *testing.T) {
 func TestPublishProto_nilMessageReturnsError(t *testing.T) {
 	store := outbox.NewTestStore()
 	pub := outbox.NewPublisher(store, "user.events")
-	err := pub.PublishProto(context.Background(), nil, outbox.PublishProtoOptions{
+	err := pub.PublishProto(actortest.Context(t), nil, outbox.PublishProtoOptions{
 		AggregateType: "user",
 		AggregateID:   "u1",
 		Message:       nil,

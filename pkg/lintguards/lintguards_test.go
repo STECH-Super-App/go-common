@@ -152,7 +152,7 @@ func TestScan_TheViolationsSampleTripsEveryRule(t *testing.T) {
 	assert.Contains(t, joined, "client address header")
 	for _, rule := range []string{
 		"Idempotency-Key header literal", "hand-rolled idempotency table",
-		"hand-rolled deduplicator", "hand-rolled outbox access",
+		"hand-rolled deduplicator", "hand-rolled outbox access", "hand-built outbox row",
 		"in-memory deduplicator in production code",
 		"API version header read", "version segment in a route",
 	} {

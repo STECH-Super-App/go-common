@@ -32,6 +32,7 @@ package trustedheaders
 import (
 	"net/http"
 
+	"github.com/STECH-Super-App/go-common/pkg/actor"
 	"github.com/STECH-Super-App/go-common/pkg/apiversion"
 	"github.com/STECH-Super-App/go-common/pkg/auth"
 	"github.com/STECH-Super-App/go-common/pkg/authz"
@@ -107,6 +108,13 @@ func TraceContext() []string {
 	return canonical("traceparent", "tracestate", "baggage")
 }
 
+// InternalActor returns the headers one service uses to tell another who acts on
+// an internal HTTP call (actor.InjectHTTP). Neither a client nor the gateway
+// ever writes them.
+func InternalActor() []string {
+	return canonical(actor.HeaderKind, actor.HeaderUserID, actor.HeaderAgentID, actor.HeaderJob)
+}
+
 // Retired returns headers no service reads any more but an old client or an
 // old gateway build may still send; they stay stripped so a future reader of
 // the same name cannot be fed by a caller.
@@ -115,11 +123,11 @@ func Retired() []string {
 }
 
 // StripAtEdge is every header the gateway deletes from an inbound request: the
-// union of the five lists above, de-duplicated.
+// union of the six lists above, de-duplicated.
 func StripAtEdge() []string {
 	var out []string
 	seen := map[string]bool{}
-	for _, list := range [][]string{GatewayAsserted(), GatewayStated(), ClientAddress(), TraceContext(), Retired()} {
+	for _, list := range [][]string{GatewayAsserted(), GatewayStated(), ClientAddress(), TraceContext(), InternalActor(), Retired()} {
 		for _, name := range list {
 			if !seen[name] {
 				seen[name] = true

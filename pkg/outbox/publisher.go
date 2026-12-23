@@ -29,6 +29,7 @@ type Publisher struct {
 	store           MessageInserter
 	defaultTopic    string
 	maxMessageBytes int
+	countNoActor    bool // EnvActorMissing=count
 }
 
 // DefaultMaxMessageBytes is the largest event PublishProto accepts: key, payload
@@ -55,8 +56,9 @@ func WithMaxMessageBytes(n int) PublisherOption {
 
 // NewPublisher creates a new transactional event publisher.
 // defaultTopic is the Kafka destination for all messages unless overridden per-call.
+// It panics on an unknown value of EnvActorMissing.
 func NewPublisher(store MessageInserter, defaultTopic string, opts ...PublisherOption) *Publisher {
-	p := &Publisher{store: store, defaultTopic: defaultTopic, maxMessageBytes: DefaultMaxMessageBytes}
+	p := &Publisher{store: store, defaultTopic: defaultTopic, maxMessageBytes: DefaultMaxMessageBytes, countNoActor: countMissingActor()}
 	for _, o := range opts {
 		o(p)
 	}
