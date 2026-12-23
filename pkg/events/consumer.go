@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/STECH-Super-App/go-common/pkg/actor"
 	"github.com/STECH-Super-App/go-common/pkg/config"
 	"github.com/STECH-Super-App/go-common/pkg/envelope"
 	"github.com/STECH-Super-App/go-common/pkg/kafkawriter"
@@ -370,7 +371,14 @@ func HandleTx[T proto.Message](d *Dispatcher, fn func(ctx context.Context, tx Tx
 // decodeProto unmarshals a payload into a new T; a failure is the decode class.
 func decodeProto[T proto.Message](zero T, raw []byte) (T, error) {
 	msg := zero.ProtoReflect().New().Interface().(T)
-	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(raw, msg); err != nil {
+	opts := protojson.UnmarshalOptions{DiscardUnknown: true}
+	err := opts.Unmarshal(raw, msg)
+	if err != nil {
+		if rest, dropped := withoutMismatchedActor(raw, msg.ProtoReflect().Descriptor()); dropped {
+			err = opts.Unmarshal(rest, msg)
+		}
+	}
+	if err != nil {
 		return msg, fmt.Errorf("%w: %v", errUnmarshal, err)
 	}
 	return msg, nil
@@ -695,6 +703,9 @@ func (d *Dispatcher) handleOne(ctx context.Context, stop <-chan struct{}, msg ka
 	// typed handler signature carries only the message — handlers fish the
 	// headers out via envelope.HeadersFromContext when they need them.
 	ctx = envelope.WithHeaders(ctx, h)
+
+	// What the handler publishes was done by whoever caused this message.
+	ctx = actor.With(ctx, d.causeActor(msg, fqn))
 
 	ctx, span := d.startConsumerSpan(ctx, msg, h, fqn)
 	defer span.End()

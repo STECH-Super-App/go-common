@@ -49,6 +49,13 @@ var (
 		Help: "Messages committed without running a handler: no handler for their event_type, or no event_type header.",
 	}, []string{"topic", "group"})
 
+	// causeWithoutActorTotal counts handled domain events that do not say who did
+	// them: written before events carried an actor, or replayed from then.
+	causeWithoutActorTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "events_cause_without_actor_total",
+		Help: "Handled domain events without a usable actor; their handlers act as consumer.<group>.",
+	}, []string{"topic"})
+
 	// commitErrorsTotal counts offset commits that failed after the message was
 	// handled or dead-lettered.
 	commitErrorsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -88,6 +95,7 @@ func init() {
 		failurePathErrorsTotal,
 		inPlaceRetriesTotal,
 		unhandledTotal,
+		causeWithoutActorTotal,
 		commitErrorsTotal,
 	)
 }

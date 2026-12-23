@@ -37,6 +37,11 @@ const (
 	// TokenKindConsent marks a consent-scope token (reserved for the
 	// user-agreement acceptance flow).
 	TokenKindConsent = "c"
+	// TokenKindAgent marks the access token of an agent: a program (an AI
+	// assistant) that acts for the person in UserID, with that person's rights.
+	// It always comes with AgentID. api-gateway gives it an identity only when
+	// the request also proves that it comes from a known console.
+	TokenKindAgent = "m"
 )
 
 // Claims represents the custom claims in a JWT token.
@@ -62,6 +67,13 @@ type Claims struct {
 	// produce; no other service reads it. It is NOT Type, which is the user's
 	// type ("user", "service", ...) and says nothing about the token itself.
 	Kind string `json:"t,omitempty"`
+
+	// AgentID names the agent that holds this token; set only on
+	// TokenKindAgent. UserID stays the person it acts for: the rights are the
+	// person's, the actor is the agent. The gateway forwards it as X-Agent-ID.
+	// It is an id and nothing more (a name would grow the token; agent-service
+	// turns the id into one).
+	AgentID string `json:"agt,omitempty"`
 
 	// TenantsReadonly holds the caller's read-only memberships — seats in
 	// SUSPENDED tenants. Tenants stays active-only (every non-chat consumer

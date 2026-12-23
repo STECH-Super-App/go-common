@@ -28,6 +28,9 @@ type PublishProtoOptions struct {
 	Message proto.Message
 	// Topic overrides the publisher's default topic. Empty means default.
 	Topic string
+	// Key overrides the Kafka key, which is AggregateID when empty. Use it only for
+	// a stream whose events of different aggregates must stay in one order.
+	Key string
 	// EventID sets the event UUID explicitly. Empty means the publisher
 	// generates a UUID and writes it both to the event_id header and to the
 	// event_id field of the proto payload (if present).
@@ -40,6 +43,9 @@ type PublishProtoOptions struct {
 // PublishProto inserts an outbox row for a proto message, serializing via
 // protojson (UseProtoNames = snake_case fields) and auto-injecting the full
 // envelope header set per design §4.2. This is the only producer API.
+//
+// It writes the actor of ctx (pkg/actor) into the event's `actor` field and
+// refuses a domain event published without one; see stampActor.
 func (p *Publisher) PublishProto(ctx context.Context, tx Tx, opts PublishProtoOptions) error {
 	if opts.Message == nil {
 		return internalError(ReasonPublishInvalid, "outbox: PublishProto: Message is nil", nil)
@@ -50,8 +56,12 @@ func (p *Publisher) PublishProto(ctx context.Context, tx Tx, opts PublishProtoOp
 		eventID = uuid.NewString()
 	}
 	setEventIDField(opts.Message, eventID)
+	message, err := p.stampActor(ctx, opts.Message)
+	if err != nil {
+		return err
+	}
 
-	payload, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(opts.Message)
+	payload, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(message)
 	if err != nil {
 		return internalError(ReasonMarshalFailed, "outbox: marshal proto", err)
 	}
@@ -61,6 +71,10 @@ func (p *Publisher) PublishProto(ctx context.Context, tx Tx, opts PublishProtoOp
 		topic = p.defaultTopic
 	}
 	eventType := string(proto.MessageName(opts.Message))
+	key := opts.Key
+	if key == "" {
+		key = opts.AggregateID
+	}
 	occurred := time.Now().UTC().Format(time.RFC3339Nano)
 
 	headers := make(map[string]string, len(opts.Headers)+7)
@@ -100,7 +114,7 @@ func (p *Publisher) PublishProto(ctx context.Context, tx Tx, opts PublishProtoOp
 		AggregateID:   opts.AggregateID,
 		EventType:     eventType,
 		Topic:         topic,
-		Key:           opts.AggregateID,
+		Key:           key,
 		Payload:       payload,
 		Headers:       headers,
 		Status:        StatusPending,

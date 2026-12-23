@@ -107,6 +107,28 @@ func TestTokenKindConstantsAreWireValues(t *testing.T) {
 	assert.Equal(t, "a", TokenKindAccess)
 	assert.Equal(t, "r", TokenKindRegistration)
 	assert.Equal(t, "c", TokenKindConsent)
+	assert.Equal(t, "m", TokenKindAgent)
+}
+
+// The agent id is a short, omitempty claim: a person's token neither carries
+// the key nor grows by it (Critical Rule 20 — Token size budget).
+func TestClaimsAgentIDMarshalsAsAgt(t *testing.T) {
+	b, err := json.Marshal(Claims{UserID: "u", Kind: TokenKindAgent, AgentID: claimsTenantA})
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"agt":"`+claimsTenantA+`"`)
+
+	var out Claims
+	require.NoError(t, json.Unmarshal(b, &out))
+	assert.Equal(t, claimsTenantA, out.AgentID)
+	assert.Equal(t, "u", out.UserID, "the subject stays the person the agent acts for")
+}
+
+func TestClaimsWithoutAnAgentOmitTheKey(t *testing.T) {
+	b, err := json.Marshal(Claims{UserID: "u", Kind: TokenKindAccess})
+	require.NoError(t, err)
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(b, &raw))
+	assert.NotContains(t, raw, "agt")
 }
 
 func TestClaimsKindMarshalsAsT(t *testing.T) {
