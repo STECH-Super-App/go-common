@@ -153,6 +153,21 @@ func apiVersionHeader(r *http.Request) string {
 	return r.Header.Get("X-Api-Version") // lintguards: API version header read
 }
 
+// --- Kafka topic names: a topic is named only through pkg/events, the calls
+// dev-setup's drift check reads ---
+
+func topicReader() kafka.ReaderConfig {
+	return kafka.ReaderConfig{Topic: "user.events"} // lintguards: Kafka topic name literal
+}
+
+func topicNamePieces(base, group string) []string {
+	return []string{
+		"media.events.dlq.chat",  // lintguards: Kafka topic name literal
+		base + ".retry." + group, // lintguards: Kafka topic name literal
+		"%s.dlq.%s",              // lintguards: Kafka topic name literal
+	}
+}
+
 // --- lookalikes: NOT reported (R12). Everything below is legitimate; the
 // lintguards test fails when any rule flags a line from here down. ---
 
@@ -162,7 +177,10 @@ func lookalikes() []string {
 		"INSERT INTO conversation_processed_events(event_id) VALUES($1)",        // a longer table name
 		"SELECT 1 FROM conversation_messages WHERE client_idempotency_key = $1", // a column
 		"Content-Type,Authorization,Idempotency-Key,Range",                      // a CORS / config default
-		"Idempotency-Key", // an allow-list entry or field name, not a read
+		"Idempotency-Key",               // an allow-list entry or field name, not a read
+		"order.events consumer enabled", // prose: a log line that mentions a topic
+		"media.upload_cleanup.retry",    // a dotted log event; a tier word has a dot after it
+		"app.events_total",              // a metric name
 	}
 }
 
