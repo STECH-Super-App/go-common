@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/STECH-Super-App/go-common/pkg/clientip"
+	commonErrors "github.com/STECH-Super-App/go-common/pkg/errors"
 	"github.com/STECH-Super-App/go-common/pkg/httpserver"
 	"github.com/STECH-Super-App/go-common/pkg/requestid"
 	"github.com/STECH-Super-App/go-common/pkg/response"
@@ -221,4 +224,67 @@ func TestNew_ChunkedBodyOverTheLimitIs413(t *testing.T) {
 
 	assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
 	assert.Equal(t, "COMMON_REQUEST_TOO_LARGE", errorOf(t, rec).Reason)
+}
+
+// go-common#100: net/http removes multipart temp files only from the request it
+// built, while the middleware chain hands the handler WithContext copies — so a
+// form parsed by the handler leaked its spilled parts in /tmp, on every
+// outcome. Each arm parses a body whose file part spills to disk and checks the
+// temp dir is empty once the response is back. It runs over a real listener so
+// net/http's own cleanup of the original request is in play, as in production.
+func TestNew_MultipartTempFilesAreRemovedOnEveryOutcome(t *testing.T) {
+	for _, arm := range []struct {
+		name   string
+		status int
+		finish func(c echo.Context) error
+	}{
+		{"rejected", http.StatusBadRequest, func(echo.Context) error {
+			return commonErrors.New(http.StatusBadRequest).Reason("X_UPLOAD_REJECTED").Message("rejected").Build()
+		}},
+		{"created", http.StatusCreated, func(c echo.Context) error { return response.Created(c, nil) }},
+		{"panicked", http.StatusInternalServerError, func(echo.Context) error { panic("boom") }},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("TMPDIR", tmp)
+
+			e := httpserver.New(httpserver.Config{BodyLimit: 64 << 20})
+			spilled := false
+			var readErr error // asserted after the response: t.FailNow must not run on the server's goroutine
+			e.POST("/upload", func(c echo.Context) error {
+				if err := c.Request().ParseMultipartForm(1024); err != nil {
+					return err
+				}
+				entries, err := os.ReadDir(tmp)
+				readErr = err
+				spilled = len(entries) > 0
+				return arm.finish(c)
+			})
+			srv := httptest.NewServer(e)
+			defer srv.Close()
+
+			var body bytes.Buffer
+			mw := multipart.NewWriter(&body)
+			part, err := mw.CreateFormFile("file", "big.bin")
+			require.NoError(t, err)
+			_, err = part.Write(bytes.Repeat([]byte("x"), 1<<20))
+			require.NoError(t, err)
+			require.NoError(t, mw.Close())
+
+			req, err := http.NewRequest(http.MethodPost, srv.URL+"/upload", &body)
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			res, err := srv.Client().Do(req)
+			require.NoError(t, err)
+			_, _ = io.Copy(io.Discard, res.Body)
+			_ = res.Body.Close()
+
+			assert.Equal(t, arm.status, res.StatusCode)
+			require.NoError(t, readErr, "reading the temp dir inside the handler")
+			require.True(t, spilled, "the file part must spill to disk, or the test proves nothing")
+			entries, err := os.ReadDir(tmp)
+			require.NoError(t, err)
+			assert.Empty(t, entries, "spilled multipart parts must not outlive the request")
+		})
+	}
 }

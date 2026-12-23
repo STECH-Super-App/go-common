@@ -359,7 +359,7 @@ func TestGRPC(t *testing.T) {
 		t.Fatalf("BadRequest: %v", st.Details()[0])
 	}
 	v := br.GetFieldViolations()[1]
-	if v.GetField() != "name" || v.GetDescription() != input.ReasonTextRequired || v.GetReason() != input.ReasonTextRequired {
+	if v.GetField() != "name" || v.GetDescription() != input.MessageFor(input.ReasonTextRequired) || v.GetReason() != input.ReasonTextRequired {
 		t.Fatalf("violation: %v", v)
 	}
 }
