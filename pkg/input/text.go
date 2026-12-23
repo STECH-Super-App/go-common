@@ -4,6 +4,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // TextOpt adjusts Line and Body.
@@ -11,6 +13,7 @@ type TextOpt func(*textOpts)
 
 type textOpts struct {
 	required bool
+	keepForm bool
 }
 
 // Required makes a blank value (empty after trimming, or made only of
@@ -19,6 +22,24 @@ type textOpts struct {
 // such a value is returned as "".
 func Required() TextOpt {
 	return func(o *textOpts) { o.required = true }
+}
+
+// KeepForm skips step 3 of Line and Body, the NFC normalisation (go-common#154):
+// the value keeps the Unicode form it was sent in. Every other step applies
+// exactly as without it — edge trim, character rule, bidi balance, blank check
+// and rune cap (counted on the trimmed value, not normalised) — so a value
+// cleaned with KeepForm is the value Line and Body returned before
+// go-common#154.
+//
+// It is for identifiers compared byte for byte against stored data: object keys
+// and the file names inside them, by-name lookups, a name checked against the
+// key it was cut from. A value compared byte for byte against data stored
+// before this release must pass KeepForm: a key stored decomposed would
+// otherwise never match its own request again. Free text that is stored and
+// searched — names, titles, descriptions, queries — should not take it: one
+// spelling per text is what the normalisation is for.
+func KeepForm() TextOpt {
+	return func(o *textOpts) { o.keepForm = true }
 }
 
 // Line validates a single-line text value of at most maxRunes runes and returns the
@@ -33,13 +54,32 @@ func Line(raw string, maxRunes int, opts ...TextOpt) (string, *Failure) {
 // cleaned value. Processing order (identical for Line):
 //
 //  1. invalid UTF-8 → COMMON_TEXT_INVALID_CHARACTERS;
-//  2. trim leading/trailing whitespace, Cc and Cf — the trimmed string is what
-//     is checked and returned;
-//  3. character rule → COMMON_TEXT_INVALID_CHARACTERS (Body allows TAB, LF, CR);
-//  4. blank → COMMON_TEXT_REQUIRED with Required(), else "";
-//  5. rune count > maxRunes → COMMON_TEXT_TOO_LONG, params {max}.
+//  2. trim leading/trailing whitespace (unicode.IsSpace), control characters
+//     (Cc) and the invisible format characters named in isInvisibleFormat —
+//     not the whole Cf category: an emoji tag ending a flag or an Arabic number
+//     sign starting a number stays;
+//  3. normalise to Unicode NFC, unless KeepForm — the trimmed, normalised string
+//     is what is checked, measured and returned;
+//  4. character rule → COMMON_TEXT_INVALID_CHARACTERS (Body allows TAB, LF, CR);
+//  5. blank → COMMON_TEXT_REQUIRED with Required(), else "";
+//  6. rune count > maxRunes → COMMON_TEXT_TOO_LONG, params {max}.
 //
-// No Unicode normalisation is applied. maxRunes <= 0 panics.
+// Step 3 (go-common#154) gives a text one spelling however it was typed: «й»
+// sent decomposed as «и» + U+0306 COMBINING BREVE, or «ё» as «е» + U+0308, is
+// returned as the one composed letter, so equality, a unique index and a
+// search stem see the same word either way. It is canonical equivalence (NFC),
+// never compatibility folding (NFKC): «м²», «ﬁ» and full-width digits stay as
+// typed. The cap counts the runes of the NFC form, which is what is stored:
+// usually fewer than were sent, rarely more, for two reasons. A few code
+// points, such as U+0F73, are never stored composed. And Go's normaliser
+// follows the Unicode Stream-Safe Text Format: in a run of more than 30
+// combining marks (non-starters, counted in the decomposed form) it inserts
+// U+034F COMBINING GRAPHEME JOINER before the 31st, the 61st and so on (31
+// marks in a row come back as 32 runes), a rune the client never sent and not
+// a canonical equivalent. Only abuse text («zalgo») has such runs; there
+// the value differs from what PostgreSQL's normalize(…, NFC) or PHP's
+// Normalizer (ICU) make of the same input, which insert nothing.
+// maxRunes <= 0 panics.
 func Body(raw string, maxRunes int, opts ...TextOpt) (string, *Failure) {
 	return text(raw, maxRunes, true, opts)
 }
@@ -58,6 +98,15 @@ func text(raw string, maxRunes int, multiLine bool, opts []TextOpt) (string, *Fa
 	}
 
 	v := trimEdges(raw)
+	if !o.keepForm {
+		// NFC after the trim, as Email does. The order is safe. NFC never moves
+		// an edge-trimmed rune to an edge (TestText_OutputIsAnNFCFixedPointForEveryCodePoint:
+		// such a value would change when validated again). And it never turns
+		// an accepted rune into a refused one or the reverse
+		// (TestCharacterRule_ExhaustiveOverAllCodePoints: the verdict on
+		// "a"+r+"b", normalised here, matches the rule applied to r alone).
+		v = norm.NFC.String(v)
+	}
 
 	if hasForbiddenRune(v, multiLine) {
 		return "", fail(ReasonTextInvalidCharacters, nil)
