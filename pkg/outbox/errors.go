@@ -22,6 +22,12 @@ const (
 	ReasonDedupFailed    = "COMMON_OUTBOX_DEDUP_FAILED"
 	ReasonMigrateFailed  = "COMMON_OUTBOX_MIGRATE_FAILED"
 
+	// ReasonActorMissing: a domain event was published from a context that does
+	// not say who acts (pkg/actor lists where the actor comes from).
+	ReasonActorMissing = "COMMON_OUTBOX_ACTOR_MISSING"
+	// ReasonActorFieldMissing: the event's proto has no `events.v1.Actor actor`.
+	ReasonActorFieldMissing = "COMMON_OUTBOX_ACTOR_FIELD_MISSING"
+
 	// ReasonEventTooLarge is the one 422 of this package: PublishProto refused an
 	// event that would not fit one Kafka record (see DefaultMaxMessageBytes).
 	ReasonEventTooLarge = "COMMON_OUTBOX_EVENT_TOO_LARGE"
