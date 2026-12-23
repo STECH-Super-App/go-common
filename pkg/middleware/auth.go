@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 
+	"github.com/STECH-Super-App/go-common/pkg/actor"
 	"github.com/STECH-Super-App/go-common/pkg/auth"
 	"github.com/STECH-Super-App/go-common/pkg/authz"
 	commonErrors "github.com/STECH-Super-App/go-common/pkg/errors"
@@ -48,12 +49,19 @@ func AuthMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 }
 
 // OptionalAuthMiddleware populates the context with user information if present.
-// Unlike AuthMiddleware, it does not reject unauthenticated requests.
+// Unlike AuthMiddleware, it does not reject unauthenticated requests — except one
+// that names an agent and no person, which api-gateway never sends.
 func OptionalAuthMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		userID := c.Request().Header.Get(auth.HeaderUserID)
 		if userID != "" {
 			setContextValues(c)
+		} else if c.Request().Header.Get(auth.HeaderAgentID) != "" {
+			c.Response().Header().Set(auth.HeaderAuthAction, auth.ActionReauth)
+			return response.JSONError(c, commonErrors.New(http.StatusUnauthorized).
+				Reason(auth.ReasonAuthRequired).
+				Message("authentication required").
+				Build())
 		}
 		return next(c)
 	}
@@ -96,6 +104,28 @@ func setContextValues(c echo.Context) {
 
 	c.Set(string(auth.ContextKeyScope), c.Request().Header.Get(auth.HeaderScope))
 	c.Set(string(auth.ContextKeyPhone), c.Request().Header.Get(auth.HeaderPhone))
+
+	setActor(c)
+}
+
+// setActor states who acts for the domain events this request causes. Without a
+// usable user id (a registration token, a malformed id) there is no actor: the
+// request goes on, and only publishing an event is refused.
+func setActor(c echo.Context) {
+	req := c.Request()
+	userID, agentID := req.Header.Get(auth.HeaderUserID), req.Header.Get(auth.HeaderAgentID)
+
+	var a actor.Actor
+	var err error
+	if agentID != "" {
+		a, err = actor.Agent(agentID, userID)
+	} else {
+		a, err = actor.Person(userID)
+	}
+	if err != nil {
+		return
+	}
+	c.SetRequest(req.WithContext(actor.With(req.Context(), a)))
 }
 
 // UserIDFromContext retrieves the user ID from Echo context.

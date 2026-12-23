@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	machineryv1 "github.com/STECH-Super-App/gen-go-lib/proto/events/machinery/v1"
+	"github.com/STECH-Super-App/go-common/pkg/actor/actortest"
 	apperr "github.com/STECH-Super-App/go-common/pkg/errors"
 )
 
@@ -98,7 +100,7 @@ func TestPG_OversizedRowIsNeverInsertedEvenIfTheCallerCommits(t *testing.T) {
 // leaves nothing behind.
 func TestPG_PublishProtoRefusesWhatWouldBeOverTheLimitAsJsonb(t *testing.T) {
 	pool, store := migratedDB(t)
-	ctx := context.Background()
+	ctx := actortest.Context(t)
 
 	fields := map[string]any{}
 	for i := 0; i < 300; i++ {
@@ -106,7 +108,7 @@ func TestPG_PublishProtoRefusesWhatWouldBeOverTheLimitAsJsonb(t *testing.T) {
 	}
 	s, err := structpb.NewStruct(fields)
 	require.NoError(t, err)
-	opts := PublishProtoOptions{AggregateType: "a", AggregateID: "x", Message: s}
+	opts := PublishProtoOptions{AggregateType: "a", AggregateID: "x", Message: &machineryv1.MachineryCreated{Attributes: s}}
 
 	// The two sizes of one event: compact (what the in-memory store keeps) and as
 	// Postgres will send it. The occurred_at header varies by a few bytes between
