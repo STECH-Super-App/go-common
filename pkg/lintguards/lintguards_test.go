@@ -152,9 +152,10 @@ func TestScan_TheViolationsSampleTripsEveryRule(t *testing.T) {
 	assert.Contains(t, joined, "client address header")
 	for _, rule := range []string{
 		"Idempotency-Key header literal", "hand-rolled idempotency table",
-		"hand-rolled deduplicator", "hand-rolled outbox access",
+		"hand-rolled deduplicator", "hand-rolled outbox access", "hand-built outbox row",
 		"in-memory deduplicator in production code",
 		"API version header read", "version segment in a route",
+		"Kafka topic name literal",
 	} {
 		assert.Contains(t, joined, rule)
 	}
@@ -338,6 +339,77 @@ func f() {
 			}
 		})
 	}
+}
+
+// TopicNameLiterals finds exactly the marked lines of the sample (a reader's
+// Topic, a whole tier name, a piece concatenated into a name, a format string)
+// and none of its lookalikes (a log line, a dotted log event, a metric).
+func TestScan_TopicNameRuleFindsTheMarkedLines(t *testing.T) {
+	lines := markedLines(t, "Kafka topic name literal")
+	require.Len(t, lines, 4)
+	want := make([]string, len(lines))
+	for i, line := range lines {
+		want[i] = fmt.Sprintf("violations.go:%d: Kafka topic name literal", line)
+	}
+
+	vs, err := lintguards.Scan("testdata/violations", []lintguards.Rule{lintguards.TopicNameLiterals()}, nil)
+	require.NoError(t, err)
+	got := make([]string, len(vs))
+	for i, v := range vs {
+		got[i] = v.String()
+	}
+	sort.Strings(want)
+	sort.Strings(got)
+
+	assert.Equal(t, want, got)
+}
+
+// A literal that is a topic name, or a piece one is built from, is a hit; a
+// literal that only mentions one, or merely looks dotted, is not.
+func TestTopicNameLiterals_NamesAndPiecesButNotProse(t *testing.T) {
+	for _, tc := range []struct {
+		decl string // one Go declaration holding the literal
+		want bool
+	}{
+		{`var _ = "user.events"`, true},
+		{`var _ = "geo.release.events"`, true},
+		{`var _ = "media.events.dlq.chat"`, true},
+		{`var _ = "review.events.retry.order"`, true},
+		{`var _ = ".events"`, true},
+		{`var _ = ".dlq."`, true},
+		{`var _ = "%s.retry.%s"`, true},
+		{"var _ = `user.events`", true},
+		{"type c struct{ T string `envDefault:\"user.events\"` }", true},
+		{`var _ = "order.events consumer enabled"`, false},
+		{`var _ = "chat: order.events fact cannot become a platform line"`, false},
+		{`var _ = "media.upload_cleanup.retry"`, false},
+		{`var _ = "app.events_total"`, false},
+		{`var _ = "notification.eventsource"`, false},
+		{`var _ = "events"`, false},
+		{`var _ = "user_events"`, false},
+		{`var _ = "dlq"`, false},
+	} {
+		t.Run(tc.decl, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, "a.go", "package a\n\n"+tc.decl+"\n")
+
+			vs, err := lintguards.Scan(root, []lintguards.Rule{lintguards.TopicNameLiterals()}, nil)
+			require.NoError(t, err)
+			if tc.want {
+				assert.Len(t, vs, 1)
+			} else {
+				assert.Empty(t, vs)
+			}
+		})
+	}
+}
+
+func TestDefaultRules_IncludeTheTopicNameRule(t *testing.T) {
+	var names []string
+	for _, r := range lintguards.DefaultRules() {
+		names = append(names, r.Name)
+	}
+	assert.Contains(t, names, lintguards.TopicNameLiterals().Name)
 }
 
 // The two opt-in rules are not in DefaultRules (a service adds them when its

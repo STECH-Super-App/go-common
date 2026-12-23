@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/STECH-Super-App/go-common/pkg/actor"
 	commonErrors "github.com/STECH-Super-App/go-common/pkg/errors"
 )
 
@@ -167,9 +168,10 @@ const ReasonDialFailed = "COMMON_GRPC_DIAL_FAILED"
 
 // NewClient is the fleet's one gRPC client constructor: grpc.NewClient with the
 // house defaults already applied — no proxy (grpc.WithNoProxy), the idle timeout
-// (ClientIdleTimeoutFromEnv) and the default per-call deadline
-// (DefaultCallTimeoutFromEnv) — followed by the caller's own options, which win
-// where they overlap. It adds no transport credentials: pass
+// (ClientIdleTimeoutFromEnv), the default per-call deadline
+// (DefaultCallTimeoutFromEnv) and the actor of the calling context sent along
+// (actor.UnaryClientInterceptor) — followed by the caller's own options, which
+// win where they overlap. It adds no transport credentials: pass
 // grpc.WithTransportCredentials as before.
 //
 // Internal gRPC is always dialled directly, never through HTTPS_PROXY /
@@ -183,8 +185,9 @@ const ReasonDialFailed = "COMMON_GRPC_DIAL_FAILED"
 //
 // A failure is a typed 500 (Critical Rule 7) with the grpc error as its cause.
 func NewClient(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
-	all := make([]grpc.DialOption, 0, len(opts)+3)
-	all = append(all, grpc.WithNoProxy(), ClientIdleTimeoutFromEnv(), DefaultCallTimeoutFromEnv())
+	all := make([]grpc.DialOption, 0, len(opts)+4)
+	all = append(all, grpc.WithNoProxy(), ClientIdleTimeoutFromEnv(), DefaultCallTimeoutFromEnv(),
+		grpc.WithChainUnaryInterceptor(actor.UnaryClientInterceptor()))
 	all = append(all, opts...)
 
 	conn, err := grpc.NewClient(target, all...) //nolint:forbidigo // this IS the helper the guard sends everyone to

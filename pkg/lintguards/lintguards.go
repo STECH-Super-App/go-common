@@ -16,7 +16,9 @@
 //   - uses of a banned package member (events.NewMemoryDeduplicator; with
 //     OnlyUnder, pgxpool.Pool inside the handler packages),
 //   - a route path with a version segment (e.GET("/v1/x", h)): only api-gateway
-//     owns API versions.
+//     owns API versions,
+//   - a string literal that names a Kafka topic or a piece of one ("user.events",
+//     ".dlq."): a topic is named only through pkg/events.
 //
 // One test per service calls it with the service's own exempt list, where every
 // line carries a reason:
@@ -72,6 +74,9 @@ type Rule struct {
 	// column (orders.idempotency_key), a longer table name
 	// (conversation_processed_events) and a word inside a message do not match.
 	SQLTables []string
+	// Matches, when set, bans a string literal that matches it: a shape no fixed
+	// list can name (TopicNameLiterals: any Kafka topic name, or a piece of one).
+	Matches *regexp.Regexp
 	// HeaderKeys, when set, bans these header names (case-insensitively) as the
 	// key of a header access: the argument of .Get/.Values/.Peek/.Set/.Add/.Del or
 	// the index of a .Header[...] map. The same word as a CORS allow-list entry, a
@@ -200,6 +205,16 @@ func HandRolledOutbox() Rule {
 	}
 }
 
+// OutboxMessageLiterals bans outbox.Message{...}: a row built by hand skips what
+// PublishProto guarantees (the actor, the envelope headers, the size limit).
+func OutboxMessageLiterals() Rule {
+	return Rule{
+		Name:             "hand-built outbox row",
+		Message:          "publish with outbox.Publisher.PublishProto (PublishProtoOptions.Key sets another Kafka key)",
+		CompositeLiteral: &TypeRef{ImportPath: "github.com/STECH-Super-App/go-common/pkg/outbox", Name: "Message"},
+	}
+}
+
 // MemoryDeduplicator bans events.NewMemoryDeduplicator in non-test code. The
 // in-memory deduplicator forgets on restart and gives handlers no transaction;
 // it exists for unit tests (whose files this scan skips).
@@ -267,14 +282,42 @@ func VersionSegmentInRoutes() Rule {
 	}
 }
 
+// topicShaped matches a whole Kafka topic name, since every name ends in
+// ".events" (the grammar of events.ValidTopicName), and the pieces a name is
+// built from: ".events", ".dlq.", ".retry.", "%s.dlq.%s". ".events" ends on a
+// word boundary, so ".events_total" (a metric) and ".eventsource" are not
+// names; a tier word has a dot on both sides, as in every tier name
+// (<topic>.dlq.<group>), so a dotted log event "media.upload_cleanup.retry" is
+// not one. A literal with whitespace is prose, never a name: a topic name has
+// none, and a log line or an error message that mentions one
+// ("order.events consumer enabled") is not wiring.
+var topicShaped = regexp.MustCompile(`^\S*(\.events\b|\.(dlq|retry)\.)\S*$`)
+
+// TopicNameLiterals bans naming a Kafka topic in a string literal. A service
+// names a topic only with events.TopicName / DLQName / RetryName on an
+// eventsv1.Topic constant: dev-setup's drift check (scripts/
+// check-kafka-topic-drift.sh) finds the topics a service needs by reading
+// exactly those calls. A name written as a literal, or built from pieces, is a
+// topic the check cannot see, so a missing dead-letter tier goes unnoticed
+// until the consumer stops on its first failed message (Critical Rule 13). A
+// name built without any of the pieces (strings.Join of "dlq") is not seen: the
+// rule is a net, not a proof.
+func TopicNameLiterals() Rule {
+	return Rule{
+		Name:    "Kafka topic name literal",
+		Message: "name the topic with go-common/pkg/events (TopicName / DLQName / RetryName on an eventsv1.Topic constant); the drift check reads only those calls",
+		Matches: topicShaped,
+	}
+}
+
 // DefaultRules is every rule above that needs no per-service input and no
 // finished migration: LegacyEventHandlers and NoPoolIn are opt-in.
 func DefaultRules() []Rule {
 	return []Rule{
 		KafkaWriterLiterals(), HTTPClientLiterals(), ClientAddressHeaderLiterals(),
 		IdempotencyKeyHeaderLiterals(), HandRolledIdempotencyTables(),
-		HandRolledDeduplicator(), HandRolledOutbox(), MemoryDeduplicator(),
-		APIVersionHeaderReads(), VersionSegmentInRoutes(),
+		HandRolledDeduplicator(), HandRolledOutbox(), OutboxMessageLiterals(), MemoryDeduplicator(),
+		APIVersionHeaderReads(), VersionSegmentInRoutes(), TopicNameLiterals(),
 	}
 }
 
@@ -584,6 +627,9 @@ func (s *fileScan) basicLit(n *ast.BasicLit) {
 			}
 		}
 		if len(r.SQLTables) > 0 && sqlNamesTable(val, r.SQLTables) {
+			s.add(r.Name, n.Pos())
+		}
+		if r.Matches != nil && r.Matches.MatchString(val) {
 			s.add(r.Name, n.Pos())
 		}
 	}
