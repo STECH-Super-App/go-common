@@ -19,6 +19,8 @@ func addTextSeeds(f *testing.F) {
 		"\u202Eevil", "a\u2028b", "\U0001F469\u200D\U0001F4BB", "\uFEFF\u200B",
 		"\uFE0F", "\u3164", "\xc3\x28", "абвгдеж", strings.Repeat("я", 40),
 		"большо\u0438\u0306", "\u0435\u0308ж", "\u0F40\u0F73", "a\u0323\u0302", "\u0306x",
+		"ё\u202Eabc\u202C", " \u2067abc\u2069x ", "\u202C\u2066a\u202Cb\u2069", "a\u202Eb\u2069", "\u06050", "a\U000E0067",
+		"a\u202Eb\n\u202Cc", "\u2067a\u2029\u2069b", "a\u202Bb\u202C\r\n\u202Bc\u202C",
 	} {
 		f.Add(s, 8)
 	}
@@ -49,11 +51,19 @@ func checkTextInvariants(t *testing.T, label, raw, out string, f *input.Failure,
 	if out == "" {
 		return
 	}
+	// The edges are trimmed: neither edge rune is one step 2 removes. That is
+	// not every Cf rune, since an Arabic number sign starting a number or an
+	// emoji tag ending a flag stays (SL-17). Body has one more exception: it keeps
+	// an edge bidi control whose partner is inside the text (go-common#156), so
+	// a paired opener may come first and a paired closer last.
 	first, _ := utf8.DecodeRuneInString(out)
 	last, _ := utf8.DecodeLastRuneInString(out)
-	for _, r := range []rune{first, last} {
-		if unicode.IsSpace(r) || unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) {
-			t.Fatalf("%s(%q): output has edge whitespace/Cc/Cf U+%04X: %q", label, raw, r, out)
+	for i, r := range []rune{first, last} {
+		if multiLine && isPairingBidiControl(r) && isBidiOpener(r) == (i == 0) {
+			continue
+		}
+		if input.IsEdgeTrimmed(r) {
+			t.Fatalf("%s(%q): output has an edge rune the trim removes, U+%04X: %q", label, raw, r, out)
 		}
 	}
 	// The cleaned value is a fixed point: validating it again changes nothing.
@@ -118,6 +128,13 @@ func FuzzBody(f *testing.F) {
 		checkTextInvariants(t, "Body", raw, out, fail, maxRunes, true)
 		kept, keptFail := input.Body(raw, maxRunes, input.KeepForm())
 		checkKeepForm(t, "Body", raw, out, fail, kept, keptFail, maxRunes)
+		// Every pair Body keeps closes within its paragraph (SL-19,
+		// go-common#170), checked by the tests' own statement of the rule.
+		for _, v := range []string{out, kept} {
+			if !bidiBalanced(v) {
+				t.Fatalf("Body(%q): accepted %q, which has a bidi control unpaired in its paragraph", raw, v)
+			}
+		}
 	})
 }
 
