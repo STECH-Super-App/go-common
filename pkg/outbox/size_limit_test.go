@@ -1,7 +1,6 @@
 package outbox_test
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	usersv1 "github.com/STECH-Super-App/gen-go-lib/proto/events/users/v1"
+	"github.com/STECH-Super-App/go-common/pkg/actor/actortest"
 	apperr "github.com/STECH-Super-App/go-common/pkg/errors"
 	"github.com/STECH-Super-App/go-common/pkg/outbox"
 )
@@ -22,7 +22,7 @@ func TestPublishProto_RefusesAnEventOverTheLimitWithATypedError(t *testing.T) {
 	store := outbox.NewTestStore()
 	pub := outbox.NewPublisher(store, "user.events", outbox.WithMaxMessageBytes(2_000))
 
-	err := pub.PublishProto(context.Background(), nil, outbox.PublishProtoOptions{
+	err := pub.PublishProto(actortest.Context(t), nil, outbox.PublishProtoOptions{
 		AggregateType: "user", AggregateID: "u1",
 		Message: &usersv1.UserRegistered{UserId: "u1", Name: strings.Repeat("x", 5_000)},
 	})
@@ -40,7 +40,7 @@ func TestPublishProto_AcceptsAnEventUnderTheLimit(t *testing.T) {
 	store := outbox.NewTestStore()
 	pub := outbox.NewPublisher(store, "user.events", outbox.WithMaxMessageBytes(2_000))
 
-	require.NoError(t, pub.PublishProto(context.Background(), nil, outbox.PublishProtoOptions{
+	require.NoError(t, pub.PublishProto(actortest.Context(t), nil, outbox.PublishProtoOptions{
 		AggregateType: "user", AggregateID: "u1",
 		Message: &usersv1.UserRegistered{UserId: "u1", Name: "Alice"},
 	}))
@@ -51,7 +51,7 @@ func TestPublishProto_AcceptsAnEventUnderTheLimit(t *testing.T) {
 func TestPublishProto_CountsHeadersInTheSize(t *testing.T) {
 	pub := outbox.NewPublisher(outbox.NewTestStore(), "user.events", outbox.WithMaxMessageBytes(2_000))
 
-	err := pub.PublishProto(context.Background(), nil, outbox.PublishProtoOptions{
+	err := pub.PublishProto(actortest.Context(t), nil, outbox.PublishProtoOptions{
 		AggregateType: "user", AggregateID: "u1",
 		Message: &usersv1.UserRegistered{UserId: "u1"},
 		Headers: map[string]string{"x-big": strings.Repeat("h", 3_000)},
