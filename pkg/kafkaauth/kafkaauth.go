@@ -1,20 +1,23 @@
-// Package kafkaauth centralizes Kafka client authentication so every STECH
-// service connects the same way to either a local plaintext broker (compose)
-// or Yandex Managed Kafka (SASL/SCRAM-SHA-512 over TLS).
+// Package kafkaauth centralizes Kafka client authentication so every service
+// connects the same way to either a local plaintext broker (compose) or a
+// cluster broker (SASL/SCRAM-SHA-512 over TLS: Strimzi `roybee`, :9093).
 //
-// Backward compatible: when KAFKA_USER is empty (local dev), Transport returns
-// kafka.DefaultTransport and Dialer returns kafka.DefaultDialer — i.e. the
-// previous plaintext behaviour. When KAFKA_USER is set (cluster), both return
-// SASL+TLS configs.
+// With KAFKA_USER empty (local dev), Transport returns kafka.DefaultTransport
+// and Dialer returns kafka.DefaultDialer: plaintext. With KAFKA_USER set, both
+// return SASL+TLS configs.
 //
-// TLS uses InsecureSkipVerify because the Yandex Managed Kafka CA is not
-// bundled in service images; the wire is still encrypted (parity with the
-// Postgres sslmode=require choice). Bundle the YC CA + flip this off as a
-// later hardening step.
+// KAFKA_CA_CERT is the PEM text of the CA that signed the broker's certificate
+// (the Secret `kafka-cluster-ca`, key `ca.crt`). Set, the broker's certificate
+// and host name are verified against that CA and nothing else. Unset, the
+// certificate is NOT verified: the wire is encrypted, but a pod that can answer
+// on the broker's address could read and change the traffic. Prod sets it.
+// A value that holds no certificate stops the process at start; it never falls
+// back to the unverified mode.
 package kafkaauth
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"os"
 	"time"
 
@@ -26,9 +29,20 @@ func credentials() (string, string) {
 	return os.Getenv("KAFKA_USER"), os.Getenv("KAFKA_PASSWORD")
 }
 
+// tlsConfig leaves ServerName empty: kafka-go fills it per connection with the
+// host it dials (bootstrap or the advertised broker), which the Strimzi
+// certificates name.
 func tlsConfig() *tls.Config {
-	// G402: intentional — YC Managed Kafka CA is not bundled; TLS still encrypts.
-	return &tls.Config{InsecureSkipVerify: true} //nolint:gosec
+	ca := os.Getenv("KAFKA_CA_CERT")
+	if ca == "" {
+		// G402: no CA given (see the package comment).
+		return &tls.Config{InsecureSkipVerify: true} //nolint:gosec
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(ca)) {
+		panic("kafkaauth: KAFKA_CA_CERT holds no PEM certificate")
+	}
+	return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 }
 
 // Transport returns a kafka.RoundTripper for SASL/SCRAM-SHA-512 over TLS when
