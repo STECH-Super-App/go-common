@@ -83,7 +83,7 @@ func TestServerChain_WhatTheCallerReadsAndWhatTheServerLogs(t *testing.T) {
 		cause  string // text the server log must hold and the caller must not see
 	}{
 		{"success", nil, codes.OK, "", noLog, ""},
-		{"expected refusal", appError(404, "ORDER_NOT_FOUND"), codes.NotFound, "ORDER_NOT_FOUND", noLog, ""},
+		{"expected refusal", appError(404, "ORDER_NOT_FOUND"), codes.NotFound, "ORDER_NOT_FOUND", zapcore.WarnLevel, ""},
 		{
 			"internal", commonErrors.New(500).Reason("ORDER_INTERNAL").Message("english").Cause(errors.New("disk full")).Build(),
 			codes.Internal, "ORDER_INTERNAL", zapcore.ErrorLevel, "disk full",
@@ -94,8 +94,8 @@ func TestServerChain_WhatTheCallerReadsAndWhatTheServerLogs(t *testing.T) {
 		},
 		{"raw error", errors.New("secret detail"), codes.Internal, "COMMON_INTERNAL", zapcore.ErrorLevel, "secret detail"},
 		{"unknown status", status.Error(codes.Unknown, "odd"), codes.Unknown, "", zapcore.ErrorLevel, "odd"},
-		{"hand-built status", status.Error(codes.InvalidArgument, "bad"), codes.InvalidArgument, "", noLog, ""},
-		{"canceled", context.Canceled, codes.Canceled, "", noLog, ""},
+		{"hand-built status", status.Error(codes.InvalidArgument, "bad"), codes.InvalidArgument, "", zapcore.WarnLevel, ""},
+		{"canceled", context.Canceled, codes.Canceled, "", zapcore.WarnLevel, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			core, logs := observer.New(zapcore.DebugLevel)
@@ -121,7 +121,8 @@ func TestServerChain_WhatTheCallerReadsAndWhatTheServerLogs(t *testing.T) {
 			assert.Equal(t, "req-1", fields["request_id"])
 			assert.Equal(t, tc.reason, fields["reason"])
 			assert.Contains(t, fields["error"], tc.cause)
-			if tc.name != "unknown status" { // a handler's own status crosses as written
+			assert.Equal(t, tc.code.String(), fields["grpc_code"])
+			if tc.cause != "" && tc.name != "unknown status" { // a handler's own status crosses as written
 				assert.NotContains(t, err.Error(), tc.cause)
 			}
 		})

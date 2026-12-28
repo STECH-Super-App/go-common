@@ -44,8 +44,9 @@ func ServerChain(domain string, log *zap.Logger) grpc.ServerOption {
 	)
 }
 
-// logFailures puts the request's logger on the context and logs the failures
-// whose cause the caller is not told.
+// logFailures puts the request's logger on the context and logs every call that
+// was not answered OK, with its Reason: a fault as Error, a refusal as Warn, as
+// response.JSONError does for HTTP.
 //
 // It runs outside the error mapping, so it sees the answer's code; the mapped
 // error still wraps the handler's own, which is what gets logged.
@@ -59,21 +60,21 @@ func logFailures(log *zap.Logger) grpc.UnaryServerInterceptor {
 
 		resp, err := handler(logger.IntoContext(ctx, requestLog), req)
 
-		var level zapcore.Level
-		switch status.Code(err) {
-		case codes.Internal, codes.Unknown:
+		if err == nil {
+			return resp, nil
+		}
+		code := status.Code(err)
+		level := zapcore.WarnLevel
+		if code == codes.Internal || code == codes.Unknown {
 			level = zapcore.ErrorLevel
-		case codes.Unavailable:
-			level = zapcore.WarnLevel
-		default:
-			return resp, err
 		}
 		cause := errors.Unwrap(err)
 		if cause == nil {
 			cause = err
 		}
 		refusal, _ := grpcerr.From(err)
-		requestLog.Log(level, "grpc request failed", zap.String("reason", refusal.Reason), zap.Error(cause))
+		requestLog.Log(level, "grpc request failed",
+			zap.Stringer("grpc_code", code), zap.String("reason", refusal.Reason), zap.Error(cause))
 		return resp, err
 	}
 }
