@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
+	"google.golang.org/grpc/keepalive"
 
 	"github.com/STECH-Super-App/go-common/pkg/actor"
 	commonErrors "github.com/STECH-Super-App/go-common/pkg/errors"
@@ -48,7 +50,7 @@ const DefaultClientIdleTimeout = 30 * time.Minute
 // The paths most likely to break are therefore the ones exercised least, which
 // is also where the failure is hardest to reproduce and easiest to misdiagnose.
 //
-// # Why there is deliberately no keepalive here
+// # Why no keepalive ping is ever sent
 //
 // The instinct is to pair this with keepalive pings. Do not, without changing
 // the servers first. gRPC servers default to EnforcementPolicy.MinTime of 5
@@ -57,7 +59,8 @@ const DefaultClientIdleTimeout = 30 * time.Minute
 // GOAWAY "too_many_pings" and the connection is closed — destroying precisely
 // the idle connections keepalive was meant to preserve. Keepalive needs a
 // server-side EnforcementPolicy to exist first; until then, holding the channel
-// open is the whole of the fix.
+// open is the whole of the fix. (lostPeer switches keepalive on for its side
+// effect only, with an interval that never comes.)
 func ClientIdleTimeout(d time.Duration) grpc.DialOption {
 	return grpc.WithIdleTimeout(d)
 }
@@ -150,15 +153,37 @@ func callTimeoutFromEnv() time.Duration {
 	return d
 }
 
+// reconnect is how soon a client notices that a service is back. grpc-go waits up
+// to two minutes between its attempts and fails every call meanwhile; our
+// services are one hop away, so an attempt costs nothing.
+var reconnect = grpc.ConnectParams{
+	Backoff: backoff.Config{
+		BaseDelay:  200 * time.Millisecond,
+		Multiplier: backoff.DefaultConfig.Multiplier,
+		Jitter:     backoff.DefaultConfig.Jitter,
+		MaxDelay:   2 * time.Second,
+	},
+	MinConnectTimeout: 5 * time.Second,
+}
+
+// lostPeer gives a connection up when sent bytes stay unacknowledged for
+// Timeout. A server that vanishes without closing (a lost node) would otherwise
+// keep the client's one connection, and every call on it, failing for about 15
+// minutes. grpc-go sets that kernel limit only together with keepalive. A ping
+// goes out only while a call is open and Time has passed in silence, so with
+// calls of seconds there is none for a server to object to.
+var lostPeer = keepalive.ClientParameters{Time: 10 * time.Minute, Timeout: 20 * time.Second}
+
 // ReasonDialFailed is the Reason of the error NewClient returns.
 const ReasonDialFailed = "COMMON_GRPC_DIAL_FAILED"
 
 // NewClient is the fleet's one gRPC client constructor: grpc.NewClient with the
 // house defaults already applied — the idle timeout (ClientIdleTimeoutFromEnv),
-// the default per-call deadline (DefaultCallTimeoutFromEnv), the actor and the
-// request id of the calling context sent along (actor.UnaryClientInterceptor,
-// requestid.ClientInterceptor) and no proxy — followed by the caller's own
-// options, which win where they overlap. It adds no transport credentials: pass
+// the default per-call deadline (DefaultCallTimeoutFromEnv), quick recovery after
+// an outage (reconnect, lostPeer), the actor and the request id of the calling
+// context sent along (actor.UnaryClientInterceptor, requestid.ClientInterceptor)
+// and no proxy — followed by the caller's own options, which win where they
+// overlap. It adds no transport credentials: pass
 // grpc.WithTransportCredentials as before.
 //
 // .golangci.strict.yml bans a bare grpc.NewClient / grpc.Dial outside this
@@ -166,8 +191,9 @@ const ReasonDialFailed = "COMMON_GRPC_DIAL_FAILED"
 //
 // A failure is a typed 500 (Critical Rule 7) with the grpc error as its cause.
 func NewClient(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
-	all := make([]grpc.DialOption, 0, len(opts)+4)
+	all := make([]grpc.DialOption, 0, len(opts)+6)
 	all = append(all, ClientIdleTimeoutFromEnv(), DefaultCallTimeoutFromEnv(),
+		grpc.WithConnectParams(reconnect), grpc.WithKeepaliveParams(lostPeer),
 		grpc.WithChainUnaryInterceptor(actor.UnaryClientInterceptor(), requestid.ClientInterceptor()),
 		// Our own services are never reached through the outbound proxy (network
 		// isolation), and grpc-go obeys HTTPS_PROXY unless told not to.
