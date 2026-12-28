@@ -321,12 +321,10 @@ var internalHTTPShaped = regexp.MustCompile(
 		`|[A-Z0-9_]*_INTERNAL_URL)$`)
 
 // InternalHTTPCalls bans the literals of a service-to-service HTTP call: an
-// "/internal/..." route or address and a *_INTERNAL_URL setting. A route that
-// stays HTTP (a webhook a third party calls) is exempted by file, with that
+// "/internal/..." route or address and a *_INTERNAL_URL setting. Services call
+// each other over gRPC only (owner decision, 28.12.2026). A file that names such
+// a route for another reason (api-gateway refuses them) is exempted with that
 // reason. A path joined from bare words is not seen: a net, not a proof.
-//
-// It is NOT in DefaultRules yet: a service adds it to its guard test once its
-// internal HTTP routes are gone.
 func InternalHTTPCalls() Rule {
 	return Rule{
 		Name:    "internal HTTP call",
@@ -336,14 +334,13 @@ func InternalHTTPCalls() Rule {
 }
 
 // DefaultRules is every rule above that needs no per-service input and no
-// finished migration: LegacyEventHandlers, NoPoolIn and InternalHTTPCalls are
-// opt-in.
+// finished migration: LegacyEventHandlers and NoPoolIn are opt-in.
 func DefaultRules() []Rule {
 	return []Rule{
 		KafkaWriterLiterals(), HTTPClientLiterals(), ClientAddressHeaderLiterals(),
 		IdempotencyKeyHeaderLiterals(), HandRolledIdempotencyTables(),
 		HandRolledDeduplicator(), HandRolledOutbox(), OutboxMessageLiterals(), MemoryDeduplicator(),
-		APIVersionHeaderReads(), VersionSegmentInRoutes(), TopicNameLiterals(),
+		APIVersionHeaderReads(), VersionSegmentInRoutes(), TopicNameLiterals(), InternalHTTPCalls(),
 	}
 }
 

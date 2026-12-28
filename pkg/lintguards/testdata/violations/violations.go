@@ -168,7 +168,7 @@ func topicNamePieces(base, group string) []string {
 	}
 }
 
-// --- internal HTTP calls (opt-in): services call each other over gRPC ---
+// --- internal HTTP calls: services call each other over gRPC ---
 
 func internalHTTPCalls(e *echo.Echo, base, id string) []string {
 	_ = e.Group("/internal") // lintguards: internal HTTP call

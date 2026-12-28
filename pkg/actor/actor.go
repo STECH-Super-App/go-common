@@ -11,7 +11,6 @@
 //   - a REST request: middleware.AuthMiddleware / OptionalAuthMiddleware;
 //   - a gRPC call: UnaryClientInterceptor (in grpcopts.NewClient) and
 //     UnaryServerInterceptor;
-//   - an internal HTTP call: InjectHTTP;
 //   - a consumed event: events.Dispatcher hands on the actor of the cause;
 //   - a timer, sweep or command: its entry point, With(ctx, System("svc.job"));
 //   - a write before the person holds a token (registration, sign-in): the use

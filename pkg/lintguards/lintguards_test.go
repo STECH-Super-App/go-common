@@ -405,12 +405,13 @@ func TestTopicNameLiterals_NamesAndPiecesButNotProse(t *testing.T) {
 	}
 }
 
-func TestDefaultRules_IncludeTheTopicNameRule(t *testing.T) {
+func TestDefaultRules_IncludeTheTopicNameAndInternalHTTPRules(t *testing.T) {
 	var names []string
 	for _, r := range lintguards.DefaultRules() {
 		names = append(names, r.Name)
 	}
 	assert.Contains(t, names, lintguards.TopicNameLiterals().Name)
+	assert.Contains(t, names, lintguards.InternalHTTPCalls().Name)
 }
 
 // InternalHTTPCalls finds exactly the marked lines of the sample and none of the
@@ -470,7 +471,6 @@ func TestScan_OptInRulesFireOnTheSampleAndStayOutOfTheDefaults(t *testing.T) {
 	for _, r := range lintguards.DefaultRules() {
 		assert.NotEqual(t, lintguards.LegacyEventHandlers().Name, r.Name)
 		assert.NotEqual(t, lintguards.NoPoolIn("x").Name, r.Name)
-		assert.NotEqual(t, lintguards.InternalHTTPCalls().Name, r.Name)
 	}
 
 	vs, err := lintguards.Scan("testdata/violations",

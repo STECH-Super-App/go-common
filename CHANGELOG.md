@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **No internal HTTP call can come back: `lintguards.InternalHTTPCalls()` is in `DefaultRules()`.** Services call each other over gRPC only (owner decision, 28.12.2026; dev-setup spec `2026-12-29-internal-rpc-design.md`). `actor.InjectHTTP` is deprecated: nothing calls it. **UPGRADING:** a service that names an `/internal/…` route or a `*_INTERNAL_URL` setting goes red on the bump. Checked 29.12.2026 against all Go repos: the only hit is api-gateway's `internal/middleware/internal_deny.go` (it refuses these routes), exempted there beforehand. A service that added the rule by hand can drop that line.
+
 - **Typed errors and a house server chain for gRPC**, because internal HTTP calls move to gRPC (README «`pkg/grpcerr`», «`pkg/grpcopts`»). New `pkg/grpcerr`: `Code`, `Status`, `UnaryServerInterceptor`, `From`/`Refusal`. New `grpcopts.ServerChain(domain, log)`: metrics, request id, actor, logging, panic recovery, error mapping. `grpcopts.NewClient` now sends the request id (`x-request-id`) of the calling context, so a log search by request id follows a gRPC call, and sets `grpc.WithNoProxy()`, so `HTTPS_PROXY` no longer reaches our own services. New opt-in `lintguards.InternalHTTPCalls()`. New `input.BadRequest`.
   **UPGRADING: nothing to do beyond the pin.** To adopt: a server replaces its own interceptors with `grpc.NewServer(grpcopts.ServerChain("<service>", log))`, returns `AppError`s from handlers as they are and drops its hand-written status mapping; a client reads refusals with `grpcerr.From(err)` and branches on `Reason`. Check callers before switching a server: codes follow the table above, not what the hand mapping answered.
 
