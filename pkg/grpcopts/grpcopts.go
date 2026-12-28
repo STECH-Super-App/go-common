@@ -1,6 +1,7 @@
-// Package grpcopts holds the house dial options for outbound gRPC clients, so
-// every service configures its channels the same way and the reasoning lives in
-// one place instead of a dozen copies.
+// Package grpcopts holds the house dial options for outbound gRPC clients and
+// the house interceptor chain of a server (ServerChain), so every service
+// configures its channels the same way and the reasoning lives in one place
+// instead of a dozen copies.
 package grpcopts
 
 import (
@@ -13,6 +14,7 @@ import (
 
 	"github.com/STECH-Super-App/go-common/pkg/actor"
 	commonErrors "github.com/STECH-Super-App/go-common/pkg/errors"
+	"github.com/STECH-Super-App/go-common/pkg/requestid"
 )
 
 // EnvClientIdleTimeout is the environment variable that drives ClientIdleTimeoutFromEnv.
@@ -152,19 +154,24 @@ func callTimeoutFromEnv() time.Duration {
 const ReasonDialFailed = "COMMON_GRPC_DIAL_FAILED"
 
 // NewClient is the fleet's one gRPC client constructor: grpc.NewClient with the
-// house defaults already applied — the idle timeout (ClientIdleTimeoutFromEnv)
-// and the default per-call deadline (DefaultCallTimeoutFromEnv) — and the actor of
-// the calling context sent along (actor.UnaryClientInterceptor), followed by the caller's own options, which win where they overlap. It adds no transport
-// credentials: pass grpc.WithTransportCredentials as before.
+// house defaults already applied — the idle timeout (ClientIdleTimeoutFromEnv),
+// the default per-call deadline (DefaultCallTimeoutFromEnv), the actor and the
+// request id of the calling context sent along (actor.UnaryClientInterceptor,
+// requestid.ClientInterceptor) and no proxy — followed by the caller's own
+// options, which win where they overlap. It adds no transport credentials: pass
+// grpc.WithTransportCredentials as before.
 //
 // .golangci.strict.yml bans a bare grpc.NewClient / grpc.Dial outside this
 // package, so a service cannot dial a channel that waits forever.
 //
 // A failure is a typed 500 (Critical Rule 7) with the grpc error as its cause.
 func NewClient(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
-	all := make([]grpc.DialOption, 0, len(opts)+3)
+	all := make([]grpc.DialOption, 0, len(opts)+4)
 	all = append(all, ClientIdleTimeoutFromEnv(), DefaultCallTimeoutFromEnv(),
-		grpc.WithChainUnaryInterceptor(actor.UnaryClientInterceptor()))
+		grpc.WithChainUnaryInterceptor(actor.UnaryClientInterceptor(), requestid.ClientInterceptor()),
+		// Our own services are never reached through the outbound proxy (network
+		// isolation), and grpc-go obeys HTTPS_PROXY unless told not to.
+		grpc.WithNoProxy())
 	all = append(all, opts...)
 
 	conn, err := grpc.NewClient(target, all...) //nolint:forbidigo // this IS the helper the guard sends everyone to

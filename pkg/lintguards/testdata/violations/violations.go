@@ -168,6 +168,25 @@ func topicNamePieces(base, group string) []string {
 	}
 }
 
+// --- internal HTTP calls (opt-in): services call each other over gRPC ---
+
+func internalHTTPCalls(e *echo.Echo, base, id string) []string {
+	_ = e.Group("/internal") // lintguards: internal HTTP call
+	return []string{
+		base + "/internal/ratings?" + id,           // lintguards: internal HTTP call
+		"%s/internal/rent/listings/%s",             // lintguards: internal HTTP call
+		"%s:%d/internal/users",                     // lintguards: internal HTTP call
+		"http://sale-service-nginx/internal/geo",   // lintguards: internal HTTP call
+		os.Getenv("SALE_INTERNAL_URL"),             // lintguards: internal HTTP call
+		"order-service/internal/domain/order",      // an import path
+		"/x/internal/y",                            // not the first segment
+		"https://api.example.com/v/internal/y",     // not the first segment
+		"/internalize",                             // another word
+		"SALE_INTERNAL_URL is not set",             // prose
+		"the /internal/ratings seam is not served", // prose
+	}
+}
+
 // --- lookalikes: NOT reported (R12). Everything below is legitimate; the
 // lintguards test fails when any rule flags a line from here down. ---
 
