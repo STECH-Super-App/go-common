@@ -75,7 +75,8 @@ type Rule struct {
 	// (conversation_processed_events) and a word inside a message do not match.
 	SQLTables []string
 	// Matches, when set, bans a string literal that matches it: a shape no fixed
-	// list can name (TopicNameLiterals: any Kafka topic name, or a piece of one).
+	// list can name (TopicNameLiterals: any Kafka topic name, or a piece of one;
+	// InternalHTTPCalls: any internal route).
 	Matches *regexp.Regexp
 	// HeaderKeys, when set, bans these header names (case-insensitively) as the
 	// key of a header access: the argument of .Get/.Values/.Peek/.Set/.Add/.Del or
@@ -310,8 +311,33 @@ func TopicNameLiterals() Rule {
 	}
 }
 
+// internalHTTPShaped matches a whole literal that names an internal HTTP route
+// or its address: a path whose first segment is "internal", bare or after
+// "scheme://host" or format verbs ("%s/internal/%s", "%s:%d/internal/x"), and an
+// environment name ending in _INTERNAL_URL. An import path or a deeper segment
+// ("/x/internal/y") has neither prefix, and text with whitespace is prose.
+var internalHTTPShaped = regexp.MustCompile(
+	`^(?:(?:(?:(?:[a-zA-Z][a-zA-Z0-9+.-]*|%s)://[^/\s]*|(?:%[sv](?::(?:%[sd]|[0-9]+))?)+)?/internal(?:[/?]\S*)?)` +
+		`|[A-Z0-9_]*_INTERNAL_URL)$`)
+
+// InternalHTTPCalls bans the literals of a service-to-service HTTP call: an
+// "/internal/..." route or address and a *_INTERNAL_URL setting. A route that
+// stays HTTP (a webhook a third party calls) is exempted by file, with that
+// reason. A path joined from bare words is not seen: a net, not a proof.
+//
+// It is NOT in DefaultRules yet: a service adds it to its guard test once its
+// internal HTTP routes are gone.
+func InternalHTTPCalls() Rule {
+	return Rule{
+		Name:    "internal HTTP call",
+		Message: "services call each other over gRPC; add an RPC to proto-contracts",
+		Matches: internalHTTPShaped,
+	}
+}
+
 // DefaultRules is every rule above that needs no per-service input and no
-// finished migration: LegacyEventHandlers and NoPoolIn are opt-in.
+// finished migration: LegacyEventHandlers, NoPoolIn and InternalHTTPCalls are
+// opt-in.
 func DefaultRules() []Rule {
 	return []Rule{
 		KafkaWriterLiterals(), HTTPClientLiterals(), ClientAddressHeaderLiterals(),
