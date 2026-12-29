@@ -253,8 +253,7 @@ func FromGRPCContext(ctx context.Context) string {
 // parked on the calling context into outgoing gRPC metadata under MetadataKey.
 // With no id on the context, no metadata is added.
 //
-// Attach it with grpc.WithChainUnaryInterceptor, beside
-// middleware.LocaleClientInterceptor, which propagates the locale the same way.
+// grpcopts.NewClient attaches it.
 func ClientInterceptor() grpc.UnaryClientInterceptor {
 	return func(
 		ctx context.Context,
@@ -276,13 +275,7 @@ func ClientInterceptor() grpc.UnaryClientInterceptor {
 // server participates in the same spine its REST side does: everything below
 // reads it with FromContext and forwards it with ClientInterceptor.
 //
-// Attach it with grpc.ChainUnaryInterceptor, beside
-// middleware.MetricsUnaryServerInterceptor.
-//
-// It does not touch logging. A gRPC server has no equivalent of RequestLogger
-// in this library, so the id lands on the context for readers and forwards, and
-// a handler that wants it on its lines logs it through logger.FromContext after
-// adding the field itself.
+// grpcopts.NewServer attaches it, and puts the id on the request's logger.
 func UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context,
