@@ -80,7 +80,8 @@ func Agent(agentID, forUserID string) (Actor, error) {
 	return Actor{kind: KindAgent, userID: user, agentID: agent}, nil
 }
 
-var jobName = regexp.MustCompile(`^[a-z0-9-]+\.[a-z0-9-]+$`)
+// jobName is bounded: another service's name for its job ends up in our log lines.
+var jobName = regexp.MustCompile(`^[a-z0-9-]{1,100}\.[a-z0-9-]{1,100}$`)
 
 // System is a named job, "<service>.<job>". The name is a constant, never built
 // from data; declare it as a package-level variable so a malformed one panics at
