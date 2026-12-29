@@ -7,12 +7,14 @@ package grpcopts
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/resolver"
 
 	"github.com/STECH-Super-App/go-common/pkg/actor"
 	commonErrors "github.com/STECH-Super-App/go-common/pkg/errors"
@@ -166,6 +168,16 @@ var reconnect = grpc.ConnectParams{
 	MinConnectTimeout: 5 * time.Second,
 }
 
+// lookUpPerAttempt makes every connection attempt look the name up itself.
+// grpc-go's own lookup follows a schedule that reconnect does not reach: once the
+// cluster DNS has failed, it asks again up to two minutes later.
+func lookUpPerAttempt(target string) string {
+	if u, err := url.Parse(target); err == nil && resolver.Get(u.Scheme) != nil {
+		return target // says itself how to look it up
+	}
+	return "passthrough:///" + target
+}
+
 // lostPeer gives a connection up when sent bytes stay unacknowledged for
 // Timeout. A server that vanishes without closing (a lost node) would otherwise
 // keep the client's one connection, and every call on it, failing for about 15
@@ -180,10 +192,10 @@ const ReasonDialFailed = "COMMON_GRPC_DIAL_FAILED"
 // NewClient is the fleet's one gRPC client constructor: grpc.NewClient with the
 // house defaults already applied — the idle timeout (ClientIdleTimeoutFromEnv),
 // the default per-call deadline (DefaultCallTimeoutFromEnv), quick recovery after
-// an outage (reconnect, lostPeer), the actor and the request id of the calling
-// context sent along (actor.UnaryClientInterceptor, requestid.ClientInterceptor)
-// and no proxy — followed by the caller's own options, which win where they
-// overlap. It adds no transport credentials: pass
+// an outage (reconnect, lookUpPerAttempt, lostPeer), the actor and the request id
+// of the calling context sent along (actor.UnaryClientInterceptor,
+// requestid.ClientInterceptor) and no proxy — followed by the caller's own
+// options, which win where they overlap. It adds no transport credentials: pass
 // grpc.WithTransportCredentials as before.
 //
 // .golangci.strict.yml bans a bare grpc.NewClient / grpc.Dial outside this
@@ -200,7 +212,7 @@ func NewClient(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error)
 		grpc.WithNoProxy())
 	all = append(all, opts...)
 
-	conn, err := grpc.NewClient(target, all...) //nolint:forbidigo // this IS the helper the guard sends everyone to
+	conn, err := grpc.NewClient(lookUpPerAttempt(target), all...) //nolint:forbidigo // this IS the helper the guard sends everyone to
 	if err != nil {
 		return nil, commonErrors.New(http.StatusInternalServerError).
 			Reason(ReasonDialFailed).
