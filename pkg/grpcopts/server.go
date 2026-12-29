@@ -102,9 +102,11 @@ func actorKind(ctx context.Context) string {
 }
 
 // callerFields says in every line of a request which service called and who acts.
+// The service is «caller_service», because «caller» is zap's own name for the line
+// of code that wrote the entry.
 func callerFields(ctx context.Context) []zap.Field {
 	a, _ := actor.From(ctx)
-	fields := []zap.Field{zap.String("caller", callerName(ctx)), zap.String("actor_kind", actorKind(ctx))}
+	fields := []zap.Field{zap.String("caller_service", callerName(ctx)), zap.String("actor_kind", actorKind(ctx))}
 	for _, id := range [...]struct{ name, value string }{
 		{"actor_user_id", a.UserID()}, {"actor_agent_id", a.AgentID()}, {"actor_job", a.Job()},
 	} {
