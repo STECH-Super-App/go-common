@@ -84,7 +84,7 @@ func dial() (*grpc.ClientConn, error) {
 }
 
 func bareGRPCServer() *grpc.Server {
-	return grpc.NewServer() // lintguards: hand-built gRPC server (opt-in)
+	return grpc.NewServer() // lintguards: hand-built gRPC server
 }
 
 func cjson(c echo.Context) error {

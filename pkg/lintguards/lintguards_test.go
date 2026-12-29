@@ -156,7 +156,7 @@ func TestScan_TheViolationsSampleTripsEveryRule(t *testing.T) {
 		"hand-rolled deduplicator", "hand-rolled outbox access", "hand-built outbox row",
 		"in-memory deduplicator in production code",
 		"API version header read", "version segment in a route",
-		"Kafka topic name literal",
+		"Kafka topic name literal", "hand-built gRPC server",
 	} {
 		assert.Contains(t, joined, rule)
 	}
@@ -405,13 +405,14 @@ func TestTopicNameLiterals_NamesAndPiecesButNotProse(t *testing.T) {
 	}
 }
 
-func TestDefaultRules_IncludeTheTopicNameAndInternalHTTPRules(t *testing.T) {
+func TestDefaultRules_IncludeTheTopicNameAndServiceCallRules(t *testing.T) {
 	var names []string
 	for _, r := range lintguards.DefaultRules() {
 		names = append(names, r.Name)
 	}
 	assert.Contains(t, names, lintguards.TopicNameLiterals().Name)
 	assert.Contains(t, names, lintguards.InternalHTTPCalls().Name)
+	assert.Contains(t, names, lintguards.GRPCServers().Name)
 }
 
 // InternalHTTPCalls finds exactly the marked lines of the sample and none of the
@@ -471,11 +472,10 @@ func TestScan_OptInRulesFireOnTheSampleAndStayOutOfTheDefaults(t *testing.T) {
 	for _, r := range lintguards.DefaultRules() {
 		assert.NotEqual(t, lintguards.LegacyEventHandlers().Name, r.Name)
 		assert.NotEqual(t, lintguards.NoPoolIn("x").Name, r.Name)
-		assert.NotEqual(t, lintguards.GRPCServers().Name, r.Name)
 	}
 
 	vs, err := lintguards.Scan("testdata/violations",
-		[]lintguards.Rule{lintguards.LegacyEventHandlers(), lintguards.NoPoolIn("viol"), lintguards.GRPCServers()}, nil)
+		[]lintguards.Rule{lintguards.LegacyEventHandlers(), lintguards.NoPoolIn("viol")}, nil)
 	require.NoError(t, err)
 	var names []string
 	for _, v := range vs {
@@ -483,7 +483,6 @@ func TestScan_OptInRulesFireOnTheSampleAndStayOutOfTheDefaults(t *testing.T) {
 	}
 	assert.Contains(t, names, "legacy event handler form")
 	assert.Contains(t, names, "pool in an event-handler package")
-	assert.Contains(t, names, "hand-built gRPC server")
 
 	// OnlyUnder: the same rule scoped to another directory finds nothing.
 	vs, err = lintguards.Scan("testdata/violations", []lintguards.Rule{lintguards.NoPoolIn("internal/kafka/")}, nil)

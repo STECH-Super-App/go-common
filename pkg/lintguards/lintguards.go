@@ -242,9 +242,6 @@ func LegacyEventHandlers() Rule {
 // GRPCServers bans a bare grpc.NewServer: grpcopts.NewServer reads who calls,
 // logs a refused call with its cause, survives a panic and states typed errors. A
 // test server outside a _test.go file is exempted with that reason.
-//
-// It is NOT in DefaultRules yet: a service adds it to its guard test together
-// with grpcopts.NewServer.
 func GRPCServers() Rule {
 	return Rule{
 		Name:     "hand-built gRPC server",
@@ -348,13 +345,14 @@ func InternalHTTPCalls() Rule {
 }
 
 // DefaultRules is every rule above that needs no per-service input and no
-// finished migration: LegacyEventHandlers, GRPCServers and NoPoolIn are opt-in.
+// finished migration: LegacyEventHandlers and NoPoolIn are opt-in.
 func DefaultRules() []Rule {
 	return []Rule{
 		KafkaWriterLiterals(), HTTPClientLiterals(), ClientAddressHeaderLiterals(),
 		IdempotencyKeyHeaderLiterals(), HandRolledIdempotencyTables(),
 		HandRolledDeduplicator(), HandRolledOutbox(), OutboxMessageLiterals(), MemoryDeduplicator(),
 		APIVersionHeaderReads(), VersionSegmentInRoutes(), TopicNameLiterals(), InternalHTTPCalls(),
+		GRPCServers(),
 	}
 }
 
