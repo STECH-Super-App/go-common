@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -92,13 +93,25 @@ func TestStatus_Nil(t *testing.T) {
 	assert.NoError(t, grpcerr.Status(domain, nil))
 }
 
-func TestStatus_InputValidationKeepsItsDetails(t *testing.T) {
-	in := input.GRPC(commonErrors.FieldError{Field: "name", Reason: "COMMON_REQUIRED"})
+func TestStatus_AFieldRefusalNamesItsReason(t *testing.T) {
+	in := input.GRPC(
+		commonErrors.FieldError{Field: "name", Reason: "COMMON_REQUIRED"},
+		commonErrors.FieldError{Field: "phone", Reason: "COMMON_PHONE_INVALID"},
+	)
+
+	got := grpcerr.Status(domain, in)
 
 	want, _ := status.FromError(in)
-	got, _ := status.FromError(grpcerr.Status(domain, in))
+	st, _ := status.FromError(got)
+	assert.Equal(t, want.Code(), st.Code())
+	assert.Equal(t, want.Message(), st.Message())
+	require.Len(t, st.Details(), 2)
+	assert.Equal(t, want.Details()[0].(*errdetails.BadRequest).String(), st.Details()[0].(*errdetails.BadRequest).String())
 
-	assert.Equal(t, want.Proto().String(), got.Proto().String())
+	refusal, ok := grpcerr.From(got)
+	require.True(t, ok)
+	assert.Equal(t, "COMMON_REQUIRED", refusal.Reason, "the first field's")
+	assert.Equal(t, domain, refusal.Domain)
 }
 
 func TestStatus_FieldDetailsMatchInputGRPC(t *testing.T) {
@@ -212,4 +225,36 @@ func TestUnaryServerInterceptor(t *testing.T) {
 		return nil, notFound()
 	})
 	assert.Equal(t, codes.NotFound, status.Code(err))
+}
+
+func TestUnaryServerInterceptor_AnAbandonedCallIsNoFault(t *testing.T) {
+	// What a repository makes of a query that ended with an error.
+	fault := func(cause error) error {
+		return commonErrors.New(500).Reason("ORDER_INTERNAL").Message("english").Cause(fmt.Errorf("count deals: %w", cause)).Build()
+	}
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	late, cancelLate := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelLate()
+
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		code codes.Code
+	}{
+		{"the caller has gone", gone, fault(context.Canceled), codes.Canceled},
+		{"the caller's deadline has passed", late, fault(context.DeadlineExceeded), codes.DeadlineExceeded},
+		{"a timeout of the service's own", context.Background(), fault(context.DeadlineExceeded), codes.Internal},
+		{"another fault while the caller leaves", gone, fault(errors.New("disk full")), codes.Internal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := grpcerr.UnaryServerInterceptor(domain)(tc.ctx, nil, nil, func(context.Context, any) (any, error) {
+				return nil, tc.err
+			})
+
+			assert.Equal(t, tc.code, status.Code(err))
+			assert.ErrorIs(t, err, tc.err, "the server keeps the original to log it")
+		})
+	}
 }
