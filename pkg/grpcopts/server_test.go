@@ -1,7 +1,9 @@
 package grpcopts_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"strings"
@@ -266,7 +268,7 @@ func TestNewServer_SaysWhoCalled(t *testing.T) {
 	for _, tc := range []struct {
 		kind string
 		ctx  context.Context
-		ids  map[string]any // the log fields beside caller and actor_kind
+		ids  map[string]any // the log fields beside caller_service and actor_kind
 	}{
 		{"person", actor.With(background, person), map[string]any{"actor_user_id": personID}},
 		{"agent", actor.With(background, agent), map[string]any{"actor_user_id": personID, "actor_agent_id": agentID}},
@@ -284,7 +286,7 @@ func TestNewServer_SaysWhoCalled(t *testing.T) {
 			assert.Equal(t, before+1, callsReceived("Check", "go-common", tc.kind))
 			require.Equal(t, 1, logs.Len())
 			fields := logs.All()[0].ContextMap()
-			assert.Equal(t, "go-common", fields["caller"])
+			assert.Equal(t, "go-common", fields["caller_service"])
 			assert.Equal(t, tc.kind, fields["actor_kind"])
 			ids := map[string]any{}
 			for name, value := range fields {
@@ -295,6 +297,32 @@ func TestNewServer_SaysWhoCalled(t *testing.T) {
 			assert.Equal(t, tc.ids, ids)
 		})
 	}
+}
+
+// zap writes names of its own («caller» is the line of code). A name that stands
+// twice makes a line that Loki reads by the first and jq by the last.
+func TestNewServer_NoNameStandsTwiceInALogLine(t *testing.T) {
+	var out bytes.Buffer
+	encoder := zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
+	log := zap.New(zapcore.NewCore(encoder, zapcore.AddSync(&out), zapcore.DebugLevel), zap.AddCaller()).
+		With(zap.String("service", "go-common"))
+	client := serve(t, log, func(context.Context) error { return appError(404, "ORDER_NOT_FOUND") })
+
+	require.Error(t, call(actor.With(context.Background(), actor.System("a.b")), client))
+
+	line := json.NewDecoder(&out)
+	_, err := line.Token() // the opening brace
+	require.NoError(t, err)
+	seen := map[any]bool{}
+	for line.More() {
+		name, err := line.Token()
+		require.NoError(t, err)
+		assert.False(t, seen[name], "%v stands twice", name)
+		seen[name] = true
+		var value json.RawMessage
+		require.NoError(t, line.Decode(&value))
+	}
+	assert.True(t, seen["caller_service"])
 }
 
 // A program that does not use NewClient, like Centrifugo, says nothing.
