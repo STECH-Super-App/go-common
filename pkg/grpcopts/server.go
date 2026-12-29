@@ -101,7 +101,7 @@ func actorKind(ctx context.Context) string {
 	return "missing"
 }
 
-// callerFields says in every line of a request which service called and who acts.
+// callerFields names the calling service and who acts, for the request's logger.
 // The service is «caller_service», because «caller» is zap's own name for the line
 // of code that wrote the entry.
 func callerFields(ctx context.Context) []zap.Field {
@@ -119,7 +119,8 @@ func callerFields(ctx context.Context) []zap.Field {
 
 // logFailures puts the request's logger on the context and logs every call that
 // was not answered OK, with its Reason: a fault as Error, a refusal as Warn, as
-// response.JSONError does for HTTP.
+// response.JSONError does for HTTP. A fault after the caller cancelled or ran out
+// of time is a Warn too: mostly it is our own query, cut short by that.
 //
 // It runs outside the error mapping, so it sees the answer's code; the mapped
 // error still wraps the handler's own, which is what gets logged.
@@ -136,9 +137,9 @@ func logFailures(log *zap.Logger) grpc.UnaryServerInterceptor {
 		if err == nil {
 			return resp, nil
 		}
-		code := status.Code(err)
+		code, gaveUp := status.Code(err), ctx.Err()
 		level := zapcore.WarnLevel
-		if code == codes.Internal || code == codes.Unknown {
+		if gaveUp == nil && (code == codes.Internal || code == codes.Unknown) {
 			level = zapcore.ErrorLevel
 		}
 		cause := errors.Unwrap(err)
@@ -147,7 +148,8 @@ func logFailures(log *zap.Logger) grpc.UnaryServerInterceptor {
 		}
 		refusal, _ := grpcerr.From(err)
 		requestLog.Log(level, "grpc request failed",
-			zap.Stringer("grpc_code", code), zap.String("reason", refusal.Reason), zap.Error(cause))
+			zap.Stringer("grpc_code", code), zap.String("reason", refusal.Reason), zap.Error(cause),
+			zap.NamedError("caller_gave_up", gaveUp))
 		return resp, err
 	}
 }

@@ -508,7 +508,7 @@ How the fleet builds gRPC clients and servers. `ClientIdleTimeout(d)` / `ClientI
 - `NewServer(domain, log, opts...)` — `grpc.NewServer` with the house interceptors around every call and stream, in this order: who acts, the count of callers, metrics, request id, logging, panic recovery, error mapping (`pkg/grpcerr`), then the service's own options. `domain` names the service in every refusal. `lintguards.GRPCServers` bans a bare `grpc.NewServer`.
   - Who calls: `grpc_server_calls_total{grpc_service, grpc_method, caller, actor_kind}`. `caller` is the calling service or `unknown`; `actor_kind` is `person`, `agent`, `system`, `visitor` or `missing`.
   - A panic answers `Internal` / `COMMON_INTERNAL` (grpc-go does not recover: one panic would end the process); value and stack are logged, never sent.
-  - Every answer but `OK` leaves one line: `Internal` and `Unknown` at Error, all others at Warn, with `grpc_method`, `grpc_code`, `request_id`, `reason`, who called (`caller_service`, `actor_kind`, `actor_user_id`, `actor_agent_id`, `actor_job`) and the original error with its cause.
+  - Every answer but `OK` leaves one line: `Internal` and `Unknown` at Error, all others at Warn, with `grpc_method`, `grpc_code`, `request_id`, `reason`, who called (`caller_service`, `actor_kind`, `actor_user_id`, `actor_agent_id`, `actor_job`) and the original error with its cause. When the caller had cancelled or run out of time, `caller_gave_up` says so and the line is a Warn, whatever the code: mostly it is our own query, cut short by that.
   - Handlers get a logger with the method, the request id and who called through `logger.FromContext`.
   - A service's own interceptors go in as `grpc.ChainUnaryInterceptor`: they run inside the house ones.
 
