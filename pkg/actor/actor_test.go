@@ -57,9 +57,19 @@ func TestAgent_NeedsBothIDs(t *testing.T) {
 }
 
 func TestSystem_PanicsOnBadName(t *testing.T) {
-	for _, job := range []string{"", "sweep", "Order.Sweep", "a.b.c"} {
+	for _, job := range []string{"", "sweep", "Order.Sweep", "a.b.c", "order-service." + strings.Repeat("a", 101)} {
 		assert.Panics(t, func() { actor.System(job) }, job)
 	}
+}
+
+func TestParse_RefusesAnEndlessJobName(t *testing.T) {
+	longest := "order-service." + strings.Repeat("a", 100)
+	got, err := actor.Parse(actor.KindSystem, "", "", longest)
+	require.NoError(t, err)
+	assert.Equal(t, longest, got.Job())
+
+	_, err = actor.Parse(actor.KindSystem, "", "", longest+"a")
+	assertInvalid(t, err)
 }
 
 // Services without any proto build on these packages; gen-go-lib is private, so
