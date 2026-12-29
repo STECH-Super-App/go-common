@@ -83,6 +83,10 @@ func dial() (*grpc.ClientConn, error) {
 	return grpc.NewClient("x:1") // want forbidigo: grpc.NewClient
 }
 
+func bareGRPCServer() *grpc.Server {
+	return grpc.NewServer() // lintguards: hand-built gRPC server (opt-in)
+}
+
 func cjson(c echo.Context) error {
 	return c.JSON(200, nil)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"runtime/debug"
+	"strings"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -16,32 +17,102 @@ import (
 	commonErrors "github.com/STECH-Super-App/go-common/pkg/errors"
 	"github.com/STECH-Super-App/go-common/pkg/grpcerr"
 	"github.com/STECH-Super-App/go-common/pkg/logger"
+	"github.com/STECH-Super-App/go-common/pkg/metrics"
 	"github.com/STECH-Super-App/go-common/pkg/middleware"
 	"github.com/STECH-Super-App/go-common/pkg/requestid"
 )
 
-// ServerChain is the house interceptor chain of a gRPC server, in this order:
-// metrics, request id, actor, logging, panic recovery, error mapping. domain
-// names the service in every typed refusal; a nil log logs nothing.
+// NewServer is the fleet's one gRPC server constructor: grpc.NewServer with the
+// house interceptors, then the service's own options. Around every call, a stream
+// too, in this order: who acts, the count of callers (metrics.GRPCServerCalls),
+// metrics, request id, logging, panic recovery, error mapping. domain names the
+// service in every typed refusal; a nil log logs nothing.
 //
-//	srv := grpc.NewServer(grpcopts.ServerChain("order-service", log))
+//	srv := grpcopts.NewServer("order-service", log, grpc.StatsHandler(otelgrpc.NewServerHandler()))
 //
-// A service's own interceptors go in a later grpc.ChainUnaryInterceptor: they
-// then run inside the chain, so their errors are mapped and their panics caught.
+// A service's own interceptors go in as grpc.ChainUnaryInterceptor: they then run
+// inside the house ones, so their errors are mapped and their panics caught.
 //
-// Unary only: no service that uses this serves a stream.
-func ServerChain(domain string, log *zap.Logger) grpc.ServerOption {
+// lintguards.GRPCServers bans a bare grpc.NewServer, so no service can forget to
+// read who calls it.
+func NewServer(domain string, log *zap.Logger, opts ...grpc.ServerOption) *grpc.Server {
 	if log == nil {
 		log = zap.NewNop()
 	}
-	return grpc.ChainUnaryInterceptor(
+	house := []grpc.UnaryServerInterceptor{
+		actor.UnaryServerInterceptor(),
+		countCaller,
 		middleware.MetricsUnaryServerInterceptor(),
 		requestid.UnaryServerInterceptor(),
-		actor.UnaryServerInterceptor(),
 		logFailures(log),
 		recoverPanics(domain),
 		grpcerr.UnaryServerInterceptor(domain),
-	)
+	}
+	houseStream := make([]grpc.StreamServerInterceptor, len(house))
+	for i, interceptor := range house {
+		houseStream[i] = aroundStream(interceptor)
+	}
+	return grpc.NewServer(append([]grpc.ServerOption{
+		grpc.ChainUnaryInterceptor(house...), grpc.ChainStreamInterceptor(houseStream...),
+	}, opts...)...)
+}
+
+// aroundStream runs a unary server interceptor around a whole stream. The house
+// ones fit: they read the context, the method and the error, never a message.
+func aroundStream(interceptor grpc.UnaryServerInterceptor) grpc.StreamServerInterceptor {
+	return func(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		_, err := interceptor(stream.Context(), nil, &grpc.UnaryServerInfo{Server: srv, FullMethod: info.FullMethod},
+			func(ctx context.Context, _ any) (any, error) {
+				return nil, handler(srv, streamWithContext{ServerStream: stream, ctx: ctx})
+			})
+		return err
+	}
+}
+
+// streamWithContext hands a stream's handler the context the interceptors built.
+type streamWithContext struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s streamWithContext) Context() context.Context { return s.ctx }
+
+// countCaller counts the call by the calling service and by who acts.
+func countCaller(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	metrics.GRPCServerCalls.WithLabelValues(append(splitMethod(info.FullMethod), callerName(ctx), actorKind(ctx))...).Inc()
+	return handler(ctx, req)
+}
+
+func callerName(ctx context.Context) string {
+	if name := actor.CallerService(ctx); name != "" {
+		return name
+	}
+	return "unknown"
+}
+
+// actorKind is who acts in one word: person, agent, system, visitor or missing.
+func actorKind(ctx context.Context) string {
+	if a, ok := actor.From(ctx); ok {
+		return strings.ToLower(strings.TrimPrefix(string(a.Kind()), "ACTOR_KIND_"))
+	}
+	if actor.IsVisitor(ctx) {
+		return "visitor"
+	}
+	return "missing"
+}
+
+// callerFields says in every line of a request which service called and who acts.
+func callerFields(ctx context.Context) []zap.Field {
+	a, _ := actor.From(ctx)
+	fields := []zap.Field{zap.String("caller", callerName(ctx)), zap.String("actor_kind", actorKind(ctx))}
+	for _, id := range [...]struct{ name, value string }{
+		{"actor_user_id", a.UserID()}, {"actor_agent_id", a.AgentID()}, {"actor_job", a.Job()},
+	} {
+		if id.value != "" {
+			fields = append(fields, zap.String(id.name, id.value))
+		}
+	}
+	return fields
 }
 
 // logFailures puts the request's logger on the context and logs every call that
@@ -52,7 +123,7 @@ func ServerChain(domain string, log *zap.Logger) grpc.ServerOption {
 // error still wraps the handler's own, which is what gets logged.
 func logFailures(log *zap.Logger) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		fields := []zap.Field{zap.String("grpc_method", info.FullMethod)}
+		fields := append(callerFields(ctx), zap.String("grpc_method", info.FullMethod))
 		if id := requestid.FromContext(ctx); id != "" {
 			fields = append(fields, zap.String("request_id", id))
 		}

@@ -1,7 +1,7 @@
-// Package grpcopts holds the house dial options for outbound gRPC clients and
-// the house interceptor chain of a server (ServerChain), so every service
-// configures its channels the same way and the reasoning lives in one place
-// instead of a dozen copies.
+// Package grpcopts builds every gRPC client (NewClient) and server (NewServer) of
+// the fleet, so every service configures its channels the same way, every call
+// says who makes it, and the reasoning lives in one place instead of a dozen
+// copies.
 package grpcopts
 
 import (
@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/STECH-Super-App/go-common/pkg/actor"
 	commonErrors "github.com/STECH-Super-App/go-common/pkg/errors"
+	"github.com/STECH-Super-App/go-common/pkg/metrics"
 	"github.com/STECH-Super-App/go-common/pkg/requestid"
 )
 
@@ -186,27 +189,101 @@ func lookUpPerAttempt(target string) string {
 // calls of seconds there is none for a server to object to.
 var lostPeer = keepalive.ClientParameters{Time: 10 * time.Minute, Timeout: 20 * time.Second}
 
-// ReasonDialFailed is the Reason of the error NewClient returns.
-const ReasonDialFailed = "COMMON_GRPC_DIAL_FAILED"
+// EnvClientActorMissing says what a client does with a call from a context that
+// does not say who acts (pkg/actor lists where it comes from): "count" (the
+// default) sends it all the same, "refuse" fails it with ReasonActorMissing. Both
+// increment grpc_client_actor_missing_total. The local stack refuses, so that a
+// forgotten job name shows in the tests; where real clients are, no page may fail
+// over a name in a log.
+const EnvClientActorMissing = "GRPC_CLIENT_ACTOR_MISSING"
+
+func refuseMissingActor() bool {
+	switch v := os.Getenv(EnvClientActorMissing); v {
+	case "", "count":
+		return false
+	case "refuse":
+		return true
+	default:
+		panic("grpcopts: " + EnvClientActorMissing + ` must be "count" or "refuse", got "` + v + `"`)
+	}
+}
+
+// requireActor counts a call that does not say who acts, and fails it when refuse
+// is set.
+func requireActor(refuse bool) grpc.UnaryClientInterceptor {
+	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn,
+		invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		if _, ok := actor.From(ctx); !ok && !actor.IsVisitor(ctx) {
+			metrics.GRPCClientActorMissing.WithLabelValues(splitMethod(method)...).Inc()
+			if refuse {
+				return commonErrors.New(http.StatusInternalServerError).
+					Reason(ReasonActorMissing).
+					Message("grpc: " + method + " called from a context that does not say who acts").
+					Build()
+			}
+		}
+		return invoker(ctx, method, req, reply, cc, opts...)
+	}
+}
+
+// splitMethod turns "/package.Service/Method" into its two metric labels.
+func splitMethod(full string) []string {
+	return []string{strings.TrimPrefix(path.Dir(full), "/"), path.Base(full)}
+}
+
+// openingStream runs a unary client interceptor around the opening of a stream.
+// Only for one that prepares the context or refuses the call: it is done before
+// the first message goes out.
+func openingStream(prepare grpc.UnaryClientInterceptor) grpc.StreamClientInterceptor {
+	return func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string,
+		streamer grpc.Streamer, opts ...grpc.CallOption) (stream grpc.ClientStream, err error) {
+		err = prepare(ctx, method, nil, nil, cc, func(ctx context.Context, _ string, _, _ any,
+			_ *grpc.ClientConn, opts ...grpc.CallOption) error {
+			var openErr error
+			stream, openErr = streamer(ctx, desc, cc, method, opts...)
+			return openErr
+		}, opts...)
+		return stream, err
+	}
+}
+
+const (
+	// ReasonDialFailed is the Reason of the error NewClient returns.
+	ReasonDialFailed = "COMMON_GRPC_DIAL_FAILED"
+	// ReasonActorMissing is the Reason of a call refused because its context does
+	// not say who acts (EnvClientActorMissing).
+	ReasonActorMissing = "COMMON_GRPC_ACTOR_MISSING"
+)
 
 // NewClient is the fleet's one gRPC client constructor: grpc.NewClient with the
 // house defaults already applied — the idle timeout (ClientIdleTimeoutFromEnv),
 // the default per-call deadline (DefaultCallTimeoutFromEnv), quick recovery after
-// an outage (reconnect, lookUpPerAttempt, lostPeer), the actor and the request id
-// of the calling context sent along (actor.UnaryClientInterceptor,
-// requestid.ClientInterceptor) and no proxy — followed by the caller's own
-// options, which win where they overlap. It adds no transport credentials: pass
-// grpc.WithTransportCredentials as before.
+// an outage (reconnect, lookUpPerAttempt, lostPeer) and no proxy — followed by the
+// caller's own options, which win where they overlap. It adds no transport
+// credentials: pass grpc.WithTransportCredentials as before.
+//
+// Every call, a stream too, says who makes it: the name of this service, who acts
+// (actor.UnaryClientInterceptor; a context that does not say: EnvClientActorMissing)
+// and the request id (requestid.ClientInterceptor).
 //
 // .golangci.strict.yml bans a bare grpc.NewClient / grpc.Dial outside this
 // package, so a service cannot dial a channel that waits forever.
 //
-// A failure is a typed 500 (Critical Rule 7) with the grpc error as its cause.
+// A failure is a typed 500 (Critical Rule 7) with the grpc error as its cause. It
+// panics on an unknown value of EnvClientActorMissing.
 func NewClient(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
-	all := make([]grpc.DialOption, 0, len(opts)+6)
+	introduce := []grpc.UnaryClientInterceptor{
+		requireActor(refuseMissingActor()), actor.UnaryClientInterceptor(), requestid.ClientInterceptor(),
+	}
+	introduceStream := make([]grpc.StreamClientInterceptor, len(introduce))
+	for i, interceptor := range introduce {
+		introduceStream[i] = openingStream(interceptor)
+	}
+
+	all := make([]grpc.DialOption, 0, len(opts)+7)
 	all = append(all, ClientIdleTimeoutFromEnv(), DefaultCallTimeoutFromEnv(),
 		grpc.WithConnectParams(reconnect), grpc.WithKeepaliveParams(lostPeer),
-		grpc.WithChainUnaryInterceptor(actor.UnaryClientInterceptor(), requestid.ClientInterceptor()),
+		grpc.WithChainUnaryInterceptor(introduce...), grpc.WithChainStreamInterceptor(introduceStream...),
 		// Our own services are never reached through the outbound proxy (network
 		// isolation), and grpc-go obeys HTTPS_PROXY unless told not to.
 		grpc.WithNoProxy())

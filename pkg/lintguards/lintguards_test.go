@@ -471,10 +471,11 @@ func TestScan_OptInRulesFireOnTheSampleAndStayOutOfTheDefaults(t *testing.T) {
 	for _, r := range lintguards.DefaultRules() {
 		assert.NotEqual(t, lintguards.LegacyEventHandlers().Name, r.Name)
 		assert.NotEqual(t, lintguards.NoPoolIn("x").Name, r.Name)
+		assert.NotEqual(t, lintguards.GRPCServers().Name, r.Name)
 	}
 
 	vs, err := lintguards.Scan("testdata/violations",
-		[]lintguards.Rule{lintguards.LegacyEventHandlers(), lintguards.NoPoolIn("viol")}, nil)
+		[]lintguards.Rule{lintguards.LegacyEventHandlers(), lintguards.NoPoolIn("viol"), lintguards.GRPCServers()}, nil)
 	require.NoError(t, err)
 	var names []string
 	for _, v := range vs {
@@ -482,6 +483,7 @@ func TestScan_OptInRulesFireOnTheSampleAndStayOutOfTheDefaults(t *testing.T) {
 	}
 	assert.Contains(t, names, "legacy event handler form")
 	assert.Contains(t, names, "pool in an event-handler package")
+	assert.Contains(t, names, "hand-built gRPC server")
 
 	// OnlyUnder: the same rule scoped to another directory finds nothing.
 	vs, err = lintguards.Scan("testdata/violations", []lintguards.Rule{lintguards.NoPoolIn("internal/kafka/")}, nil)
