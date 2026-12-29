@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -82,8 +83,28 @@ func TestFrom_EmptyContextAndZeroValue(t *testing.T) {
 	assert.False(t, ok)
 }
 
-// overGRPC sends ctx through the client and the server interceptor.
-func overGRPC(ctx context.Context, t *testing.T) (metadata.MD, actor.Actor, bool) {
+func TestVisitor_IsNoActor(t *testing.T) {
+	ctx := actor.WithVisitor(context.Background())
+	_, ok := actor.From(ctx)
+	assert.False(t, ok, "an event must not name a visitor")
+	assert.True(t, actor.IsVisitor(ctx))
+	assert.False(t, actor.IsVisitor(context.Background()))
+
+	ctx = actor.With(ctx, person(t))
+	got, ok := actor.From(ctx)
+	assert.True(t, ok)
+	assert.Equal(t, person(t), got)
+	assert.False(t, actor.IsVisitor(ctx))
+}
+
+func TestParse_RefusesTheVisitor(t *testing.T) {
+	_, err := actor.Parse("ACTOR_KIND_VISITOR", "", "", "")
+	assertInvalid(t, err)
+}
+
+// overGRPC sends ctx through the client and the server interceptor. It returns
+// what went over the wire and the context of the handler.
+func overGRPC(ctx context.Context, t *testing.T) (metadata.MD, context.Context) {
 	t.Helper()
 	var sent metadata.MD
 	err := actor.UnaryClientInterceptor()(ctx, "/m", nil, nil, nil,
@@ -92,43 +113,71 @@ func overGRPC(ctx context.Context, t *testing.T) (metadata.MD, actor.Actor, bool
 			return nil
 		})
 	require.NoError(t, err)
-	a, ok := received(t, sent)
-	return sent, a, ok
+	return sent, received(t, sent)
 }
 
-func received(t *testing.T, md metadata.MD) (got actor.Actor, ok bool) {
+func received(t *testing.T, md metadata.MD) (handler context.Context) {
 	t.Helper()
-	called := false
 	_, err := actor.UnaryServerInterceptor()(metadata.NewIncomingContext(context.Background(), md), nil, nil,
 		func(ctx context.Context, _ any) (any, error) {
-			called = true
-			got, ok = actor.From(ctx)
+			handler = ctx
 			return nil, nil
 		})
 	require.NoError(t, err)
-	require.True(t, called, "the call is never refused")
-	return got, ok
+	require.NotNil(t, handler, "the call is never refused")
+	return handler
 }
 
 func TestGRPC_CarriesTheActor(t *testing.T) {
 	for _, want := range []actor.Actor{person(t), agent(t), actor.System("a.b")} {
-		_, got, ok := overGRPC(actor.With(context.Background(), want), t)
+		_, handler := overGRPC(actor.With(context.Background(), want), t)
+		got, ok := actor.From(handler)
 		require.True(t, ok)
 		assert.Equal(t, want, got)
 	}
 }
 
-func TestGRPC_OverwritesHandWrittenMetadata(t *testing.T) {
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "x-actor-job", "evil.job", "x-other", "kept")
+func TestGRPC_CarriesTheVisitor(t *testing.T) {
+	sent, handler := overGRPC(actor.WithVisitor(context.Background()), t)
+	assert.Equal(t, []string{"ACTOR_KIND_VISITOR"}, sent.Get("x-actor-kind"))
+	assert.Empty(t, sent.Get("x-actor-user-id"))
+	assert.True(t, actor.IsVisitor(handler))
 
-	sent, _, ok := overGRPC(ctx, t)
+	sent, handler = overGRPC(context.Background(), t)
+	assert.Empty(t, sent.Get("x-actor-kind"), "nothing stated is not a visitor")
+	assert.False(t, actor.IsVisitor(handler))
+}
+
+func TestGRPC_OverwritesHandWrittenMetadata(t *testing.T) {
+	ctx := metadata.AppendToOutgoingContext(context.Background(),
+		"x-actor-job", "evil.job", "x-caller-service", "evil", "x-other", "kept")
+
+	sent, handler := overGRPC(ctx, t)
+	_, ok := actor.From(handler)
 	assert.False(t, ok)
 	assert.Empty(t, sent.Get("x-actor-job"))
 	assert.Equal(t, []string{"kept"}, sent.Get("x-other"))
+	assert.Equal(t, []string{"go-common"}, sent.Get("x-caller-service"), "the module's own name")
+	assert.Equal(t, "go-common", actor.CallerService(handler))
 
-	_, got, ok := overGRPC(actor.With(ctx, person(t)), t)
+	_, handler = overGRPC(actor.With(ctx, person(t)), t)
+	got, ok := actor.From(handler)
 	require.True(t, ok)
 	assert.Equal(t, person(t), got)
+}
+
+func TestCallerService_TakesOneWellFormedName(t *testing.T) {
+	const key = actor.MetadataCallerService
+	for _, md := range []metadata.MD{
+		{},
+		metadata.Pairs(key, ""),
+		metadata.Pairs(key, "two words"),
+		metadata.Pairs(key, strings.Repeat("a", 65)),
+		metadata.Pairs(key, "order-service", key, "chat-service"),
+	} {
+		assert.Empty(t, actor.CallerService(metadata.NewIncomingContext(context.Background(), md)), md)
+	}
+	assert.Empty(t, actor.CallerService(context.Background()))
 }
 
 func TestGRPC_MalformedMetadataMeansNoActor(t *testing.T) {
@@ -137,9 +186,12 @@ func TestGRPC_MalformedMetadataMeansNoActor(t *testing.T) {
 		metadata.Pairs("x-actor-kind", "ACTOR_KIND_PERSON"),
 		metadata.Pairs("x-actor-kind", "nonsense", "x-actor-user-id", userID),
 		metadata.Pairs("x-actor-kind", "ACTOR_KIND_PERSON", "x-actor-user-id", userID, "x-actor-user-id", agentID),
+		metadata.Pairs("x-actor-kind", "ACTOR_KIND_VISITOR", "x-actor-user-id", userID),
 	} {
-		_, ok := received(t, md)
+		handler := received(t, md)
+		_, ok := actor.From(handler)
 		assert.False(t, ok, md)
+		assert.False(t, actor.IsVisitor(handler), md)
 	}
 }
 

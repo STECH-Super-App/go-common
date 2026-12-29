@@ -13,8 +13,8 @@
 //     SQL statements that name a table a go-common package owns (whole
 //     identifiers in statement position: FROM, INTO, UPDATE, JOIN, TABLE — not a
 //     column or a longer table name that merely contains the word),
-//   - uses of a banned package member (events.NewMemoryDeduplicator; with
-//     OnlyUnder, pgxpool.Pool inside the handler packages),
+//   - uses of a banned package member (events.NewMemoryDeduplicator,
+//     grpc.NewServer; with OnlyUnder, pgxpool.Pool inside the handler packages),
 //   - a route path with a version segment (e.GET("/v1/x", h)): only api-gateway
 //     owns API versions,
 //   - a string literal that names a Kafka topic or a piece of one ("user.events",
@@ -239,6 +239,20 @@ func LegacyEventHandlers() Rule {
 	}
 }
 
+// GRPCServers bans a bare grpc.NewServer: grpcopts.NewServer reads who calls,
+// logs a refused call with its cause, survives a panic and states typed errors. A
+// test server outside a _test.go file is exempted with that reason.
+//
+// It is NOT in DefaultRules yet: a service adds it to its guard test together
+// with grpcopts.NewServer.
+func GRPCServers() Rule {
+	return Rule{
+		Name:     "hand-built gRPC server",
+		Message:  "build it with go-common/pkg/grpcopts.NewServer: it reads and counts who calls, logs failures, recovers panics and maps errors",
+		Selector: &TypeRef{ImportPath: "google.golang.org/grpc", Name: "NewServer"},
+	}
+}
+
 // NoPoolIn bans naming *pgxpool.Pool in the given directories: the packages that
 // hold event handlers must write through the transaction the dispatcher hands
 // them, never through a pool (that is a second transaction, outside the
@@ -336,8 +350,8 @@ func InternalHTTPCalls() Rule {
 }
 
 // DefaultRules is every rule above that needs no per-service input and no
-// finished migration: LegacyEventHandlers, NoPoolIn and InternalHTTPCalls are
-// opt-in.
+// finished migration: LegacyEventHandlers, GRPCServers, NoPoolIn and
+// InternalHTTPCalls are opt-in.
 func DefaultRules() []Rule {
 	return []Rule{
 		KafkaWriterLiterals(), HTTPClientLiterals(), ClientAddressHeaderLiterals(),

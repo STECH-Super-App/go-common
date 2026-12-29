@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,16 +46,31 @@ func (s healthStub) Check(ctx context.Context, _ *healthpb.HealthCheckRequest) (
 	return &healthpb.HealthCheckResponse{}, nil
 }
 
-// serve runs a server with ServerChain and returns a client of it.
+// Watch is the same handler behind a method that streams its answer.
+func (s healthStub) Watch(_ *healthpb.HealthCheckRequest, stream grpc.ServerStreamingServer[healthpb.HealthCheckResponse]) error {
+	if err := s.handle(stream.Context()); err != nil {
+		return err
+	}
+	return stream.Send(&healthpb.HealthCheckResponse{})
+}
+
+type newClient func(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error)
+
+// serve runs a server built by NewServer and returns a client of it.
 func serve(t *testing.T, log *zap.Logger, handle handlerFunc, extra ...grpc.ServerOption) healthpb.HealthClient {
 	t.Helper()
+	return serveTo(t, grpcopts.NewClient, log, handle, extra...)
+}
+
+func serveTo(t *testing.T, dial newClient, log *zap.Logger, handle handlerFunc, extra ...grpc.ServerOption) healthpb.HealthClient {
+	t.Helper()
 	listener := bufconn.Listen(1 << 20)
-	srv := grpc.NewServer(append([]grpc.ServerOption{grpcopts.ServerChain("order-service", log)}, extra...)...)
+	srv := grpcopts.NewServer("order-service", log, extra...)
 	healthpb.RegisterHealthServer(srv, healthStub{handle: handle})
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(srv.Stop)
 
-	conn, err := grpcopts.NewClient("passthrough:///bufnet",
+	conn, err := dial("passthrough:///bufnet",
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
 	)
@@ -67,11 +84,20 @@ func call(ctx context.Context, client healthpb.HealthClient) error {
 	return err
 }
 
+func callStream(ctx context.Context, client healthpb.HealthClient) error {
+	stream, err := client.Watch(ctx, &healthpb.HealthCheckRequest{})
+	if err != nil {
+		return err
+	}
+	_, err = stream.Recv()
+	return err
+}
+
 func appError(code int, reason string) *commonErrors.AppError {
 	return commonErrors.New(code).Reason(reason).Message("english").Build()
 }
 
-func TestServerChain_WhatTheCallerReadsAndWhatTheServerLogs(t *testing.T) {
+func TestNewServer_WhatTheCallerReadsAndWhatTheServerLogs(t *testing.T) {
 	const noLog = zapcore.InvalidLevel
 
 	for _, tc := range []struct {
@@ -156,7 +182,7 @@ func hasLabel(m *dto.Metric, name, value string) bool {
 	return false
 }
 
-func TestServerChain_APanicIsAnInternalAnswer(t *testing.T) {
+func TestNewServer_APanicIsAnInternalAnswer(t *testing.T) {
 	core, logs := observer.New(zapcore.DebugLevel)
 	client := serve(t, zap.New(core), func(context.Context) error { panic("secret value") })
 	before := handledWith(t, codes.Internal)
@@ -181,7 +207,7 @@ func TestServerChain_APanicIsAnInternalAnswer(t *testing.T) {
 	assert.Contains(t, fields["stack"], "server_test.go")
 }
 
-func TestServerChain_TheHandlerGetsTheRequestContext(t *testing.T) {
+func TestNewServer_TheHandlerGetsTheRequestContext(t *testing.T) {
 	core, logs := observer.New(zapcore.DebugLevel)
 	userID := "7d444840-9dc0-41d1-b245-5ffdce74fad2"
 	sent, err := actor.Person(userID)
@@ -207,8 +233,8 @@ func TestServerChain_TheHandlerGetsTheRequestContext(t *testing.T) {
 	assert.Equal(t, healthpb.Health_Check_FullMethodName, logs.All()[0].ContextMap()["grpc_method"])
 }
 
-// An interceptor a service adds after ServerChain runs inside it.
-func TestServerChain_CoversLaterInterceptors(t *testing.T) {
+// A service's own interceptor runs inside the house ones.
+func TestNewServer_CoversTheServicesOwnInterceptors(t *testing.T) {
 	refuse := func(context.Context, any, *grpc.UnaryServerInfo, grpc.UnaryHandler) (any, error) {
 		return nil, appError(401, "ORDER_AUTH")
 	}
@@ -219,4 +245,147 @@ func TestServerChain_CoversLaterInterceptors(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, codes.Unauthenticated, refusal.Code)
 	assert.Equal(t, "ORDER_AUTH", refusal.Reason)
+}
+
+const (
+	personID = "7d444840-9dc0-41d1-b245-5ffdce74fad2"
+	agentID  = "22222222-2222-4222-8222-222222222222"
+)
+
+func callsReceived(method, caller, kind string) float64 {
+	return testutil.ToFloat64(metrics.GRPCServerCalls.WithLabelValues("grpc.health.v1.Health", method, caller, kind))
+}
+
+func TestNewServer_SaysWhoCalled(t *testing.T) {
+	person, err := actor.Person(personID)
+	require.NoError(t, err)
+	agent, err := actor.Agent(agentID, personID)
+	require.NoError(t, err)
+	background := context.Background()
+
+	for _, tc := range []struct {
+		kind string
+		ctx  context.Context
+		ids  map[string]any // the log fields beside caller and actor_kind
+	}{
+		{"person", actor.With(background, person), map[string]any{"actor_user_id": personID}},
+		{"agent", actor.With(background, agent), map[string]any{"actor_user_id": personID, "actor_agent_id": agentID}},
+		{"system", actor.With(background, actor.System("a.b")), map[string]any{"actor_job": "a.b"}},
+		{"visitor", actor.WithVisitor(background), map[string]any{}},
+		{"missing", background, map[string]any{}},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			core, logs := observer.New(zapcore.DebugLevel)
+			client := serve(t, zap.New(core), func(context.Context) error { return appError(404, "ORDER_NOT_FOUND") })
+			before := callsReceived("Check", "go-common", tc.kind)
+
+			require.Error(t, call(tc.ctx, client))
+
+			assert.Equal(t, before+1, callsReceived("Check", "go-common", tc.kind))
+			require.Equal(t, 1, logs.Len())
+			fields := logs.All()[0].ContextMap()
+			assert.Equal(t, "go-common", fields["caller"])
+			assert.Equal(t, tc.kind, fields["actor_kind"])
+			ids := map[string]any{}
+			for name, value := range fields {
+				if name != "actor_kind" && strings.HasPrefix(name, "actor_") {
+					ids[name] = value
+				}
+			}
+			assert.Equal(t, tc.ids, ids)
+		})
+	}
+}
+
+// A program that does not use NewClient, like Centrifugo, says nothing.
+func TestNewServer_AForeignClientIsUnknown(t *testing.T) {
+	client := serveTo(t, grpc.NewClient, nil, func(context.Context) error { return nil })
+	before := callsReceived("Check", "unknown", "missing")
+
+	require.NoError(t, call(context.Background(), client))
+
+	assert.Equal(t, before+1, callsReceived("Check", "unknown", "missing"))
+}
+
+func TestNewServer_AStreamIsServedLikeACall(t *testing.T) {
+	core, logs := observer.New(zapcore.DebugLevel)
+	job := actor.System("a.b")
+	var got actor.Actor
+	var requestID string
+	answer := error(nil)
+	client := serve(t, zap.New(core), func(ctx context.Context) error {
+		got, _ = actor.From(ctx)
+		requestID = requestid.FromContext(ctx)
+		if answer == nil {
+			return nil
+		}
+		if answer.Error() == "panic" {
+			panic("secret value")
+		}
+		return answer
+	})
+	ctx := requestid.IntoContext(actor.With(context.Background(), job), "req-3")
+	before := callsReceived("Watch", "go-common", "system")
+
+	require.NoError(t, callStream(ctx, client))
+	assert.Equal(t, job, got)
+	assert.Equal(t, "req-3", requestID)
+	assert.Zero(t, logs.Len())
+
+	answer = appError(404, "ORDER_NOT_FOUND")
+	refusal, ok := grpcerr.From(callStream(ctx, client))
+	require.True(t, ok)
+	assert.Equal(t, "ORDER_NOT_FOUND", refusal.Reason)
+	require.Equal(t, 1, logs.Len())
+	assert.Equal(t, "a.b", logs.All()[0].ContextMap()["actor_job"])
+
+	answer = errors.New("panic")
+	refusal, ok = grpcerr.From(callStream(ctx, client))
+	require.True(t, ok)
+	assert.Equal(t, "COMMON_INTERNAL", refusal.Reason)
+
+	assert.Equal(t, before+3, callsReceived("Watch", "go-common", "system"))
+}
+
+func TestNewClient_ACallThatDoesNotSayWhoActs(t *testing.T) {
+	missing := func(method string) float64 {
+		return testutil.ToFloat64(metrics.GRPCClientActorMissing.WithLabelValues("grpc.health.v1.Health", method))
+	}
+	for _, tc := range []struct {
+		mode string
+		sent bool
+	}{{"", true}, {"count", true}, {"refuse", false}} {
+		for method, send := range map[string]func(context.Context, healthpb.HealthClient) error{"Check": call, "Watch": callStream} {
+			t.Run(tc.mode+" "+method, func(t *testing.T) {
+				t.Setenv(grpcopts.EnvClientActorMissing, tc.mode)
+				reached := false
+				client := serve(t, nil, func(context.Context) error { reached = true; return nil })
+				before := missing(method)
+
+				err := send(context.Background(), client)
+
+				assert.Equal(t, before+1, missing(method), "counted in every mode")
+				assert.Equal(t, tc.sent, reached)
+				if tc.sent {
+					require.NoError(t, err)
+				} else {
+					var app *commonErrors.AppError
+					require.ErrorAs(t, err, &app)
+					assert.Equal(t, grpcopts.ReasonActorMissing, app.Reason)
+					assert.Contains(t, app.Message, "/grpc.health.v1.Health/"+method)
+				}
+
+				require.NoError(t, send(actor.WithVisitor(context.Background()), client))
+				require.NoError(t, send(actor.With(context.Background(), actor.System("a.b")), client))
+				assert.Equal(t, before+1, missing(method), "a visitor and a job say who acts")
+			})
+		}
+	}
+}
+
+func TestNewClient_PanicsOnAnUnknownMode(t *testing.T) {
+	t.Setenv(grpcopts.EnvClientActorMissing, "refsue")
+	assert.PanicsWithValue(t, `grpcopts: GRPC_CLIENT_ACTOR_MISSING must be "count" or "refuse", got "refsue"`, func() {
+		_, _ = grpcopts.NewClient("passthrough:///svc", grpc.WithTransportCredentials(insecure.NewCredentials()))
+	})
 }

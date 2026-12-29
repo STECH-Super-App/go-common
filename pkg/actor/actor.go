@@ -8,9 +8,11 @@
 // private repo to compile. The wire form is in actorpb.
 //
 // Where the context gets it:
-//   - a REST request: middleware.AuthMiddleware / OptionalAuthMiddleware;
+//   - a REST request: httpserver.New starts it as a visitor (WithVisitor), and
+//     middleware.AuthMiddleware / OptionalAuthMiddleware replace that with the
+//     person or the agent;
 //   - a gRPC call: UnaryClientInterceptor (in grpcopts.NewClient) and
-//     UnaryServerInterceptor;
+//     UnaryServerInterceptor (in grpcopts.NewServer);
 //   - an internal HTTP call: InjectHTTP;
 //   - a consumed event: events.Dispatcher hands on the actor of the cause;
 //   - a timer, sweep or command: its entry point, With(ctx, System("svc.job"));
@@ -42,6 +44,10 @@ const (
 	KindAgent  Kind = "ACTOR_KIND_AGENT"
 	KindSystem Kind = "ACTOR_KIND_SYSTEM"
 )
+
+// kindVisitor travels with calls between services only; events.v1.ActorKind has
+// no such value.
+const kindVisitor Kind = "ACTOR_KIND_VISITOR"
 
 // Actor is who did it. The zero value is not an actor; build one with Person,
 // Agent or System.
@@ -115,15 +121,36 @@ func Parse(kind Kind, userID, agentID, job string) (Actor, error) {
 
 type contextKey struct{}
 
-// With returns ctx carrying a; it replaces an actor already there.
+// With returns ctx carrying a; it replaces an actor or a visitor already there.
 func With(ctx context.Context, a Actor) context.Context {
 	return context.WithValue(ctx, contextKey{}, a)
 }
 
-// From returns the actor of ctx.
+// From returns the actor of ctx. A visitor is none: nobody known did it, so no
+// event can name one.
 func From(ctx context.Context) (Actor, bool) {
-	a, ok := ctx.Value(contextKey{}).(Actor)
-	return a, ok && a.kind != ""
+	a := stated(ctx)
+	if a.kind == "" || a.kind == kindVisitor {
+		return Actor{}, false
+	}
+	return a, true
+}
+
+var visitor = Actor{kind: kindVisitor}
+
+// WithVisitor marks ctx as the request of somebody who is not signed in. A call
+// to another service passes the mark on, so that a call which says nothing at all
+// is always a mistake of ours.
+func WithVisitor(ctx context.Context) context.Context { return With(ctx, visitor) }
+
+// IsVisitor reports whether ctx is the request of somebody who is not signed in.
+func IsVisitor(ctx context.Context) bool { return stated(ctx) == visitor }
+
+// stated is what ctx says about who acts: an actor, the visitor, or the zero
+// Actor for nothing.
+func stated(ctx context.Context) Actor {
+	a, _ := ctx.Value(contextKey{}).(Actor)
+	return a
 }
 
 func requireUUID(what, value string) (string, error) {
