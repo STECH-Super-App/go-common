@@ -71,7 +71,8 @@ func Code(httpStatus int) codes.Code {
 //     (never its cause), ErrorInfo{Reason, domain, Params} and, with Details, a
 //     BadRequest.
 //   - A gRPC status (input.GRPC, a hand-built one) passes with its own code,
-//     message and details; text wrapped around it is not sent.
+//     message and details; text wrapped around it is not sent. A field refusal
+//     (input.GRPC) also gets an ErrorInfo with the first field's Reason.
 //   - A context error is Canceled or DeadlineExceeded.
 //   - Anything else is Internal / COMMON_INTERNAL, without the error's text.
 //
@@ -85,9 +86,17 @@ func Status(domain string, err error) error {
 }
 
 // UnaryServerInterceptor applies Status to whatever a handler returns.
+//
+// A call can end before its handler does: the caller gives up or its deadline
+// passes. The query under way then fails with the call's context error, and a
+// repository reports that as its 500. It is no fault of this service, so the
+// answer is Canceled or DeadlineExceeded.
 func UnaryServerInterceptor(domain string) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		resp, err := handler(ctx, req)
+		if ended := ctx.Err(); ended != nil && errors.Is(err, ended) {
+			return resp, &mapped{status: status.FromContextError(ended), cause: err}
+		}
 		return resp, Status(domain, err)
 	}
 }
@@ -115,7 +124,7 @@ func statusOf(domain string, err error) *status.Status {
 	// the message. An OK status on an error would answer success, so it is not one.
 	var carrier grpcStatus
 	if errors.As(err, &carrier) && carrier.GRPCStatus().Code() != codes.OK {
-		return carrier.GRPCStatus()
+		return withFieldReason(domain, carrier.GRPCStatus())
 	}
 	switch {
 	case errors.Is(err, context.Canceled):
@@ -143,6 +152,26 @@ func appStatus(domain string, app *commonErrors.AppError) *status.Status {
 		st = withDetail(st, input.BadRequest(app.Details))
 	}
 	return st
+}
+
+// withFieldReason states a field refusal's Reason where every caller looks for
+// it. input.GRPC writes it into the BadRequest only: it does not know the domain.
+func withFieldReason(domain string, st *status.Status) *status.Status {
+	var reason string
+	for _, detail := range st.Details() {
+		switch d := detail.(type) {
+		case *errdetails.ErrorInfo:
+			return st
+		case *errdetails.BadRequest:
+			if fields := d.GetFieldViolations(); len(fields) > 0 {
+				reason = fields[0].GetReason()
+			}
+		}
+	}
+	if reason == "" {
+		return st
+	}
+	return withDetail(st, &errdetails.ErrorInfo{Reason: reason, Domain: domain})
 }
 
 // withDetail adds one detail; one that cannot be marshalled is dropped and the
