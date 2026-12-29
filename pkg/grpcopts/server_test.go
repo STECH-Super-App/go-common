@@ -8,6 +8,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
@@ -150,11 +151,30 @@ func TestNewServer_WhatTheCallerReadsAndWhatTheServerLogs(t *testing.T) {
 			assert.Equal(t, tc.reason, fields["reason"])
 			assert.Contains(t, fields["error"], tc.cause)
 			assert.Equal(t, tc.code.String(), fields["grpc_code"])
+			assert.NotContains(t, fields, "caller_gave_up")
 			if tc.cause != "" && tc.name != "unknown status" { // a handler's own status crosses as written
 				assert.NotContains(t, err.Error(), tc.cause)
 			}
 		})
 	}
+}
+
+// Many servers answer Internal when the caller left and their query was cut short.
+func TestNewServer_ACallerThatGaveUpIsNoErrorOfOurs(t *testing.T) {
+	core, logs := observer.New(zapcore.DebugLevel)
+	client := serve(t, zap.New(core), func(ctx context.Context) error {
+		<-ctx.Done()
+		return status.Error(codes.Internal, "internal error")
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	require.Equal(t, codes.DeadlineExceeded, status.Code(call(ctx, client)))
+
+	require.Eventually(t, func() bool { return logs.Len() == 1 }, 5*time.Second, 5*time.Millisecond)
+	entry := logs.All()[0]
+	assert.Equal(t, zapcore.WarnLevel, entry.Level)
+	assert.Contains(t, entry.ContextMap()["caller_gave_up"], "context")
 }
 
 func handledWith(t *testing.T, code codes.Code) uint64 {
