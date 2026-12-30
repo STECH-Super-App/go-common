@@ -84,7 +84,7 @@ func dial() (*grpc.ClientConn, error) {
 }
 
 func bareGRPCServer() *grpc.Server {
-	return grpc.NewServer() // lintguards: hand-built gRPC server (opt-in)
+	return grpc.NewServer() // lintguards: hand-built gRPC server
 }
 
 func cjson(c echo.Context) error {
@@ -172,7 +172,7 @@ func topicNamePieces(base, group string) []string {
 	}
 }
 
-// --- internal HTTP calls (opt-in): services call each other over gRPC ---
+// --- internal HTTP calls: services call each other over gRPC ---
 
 func internalHTTPCalls(e *echo.Echo, base, id string) []string {
 	_ = e.Group("/internal") // lintguards: internal HTTP call
@@ -186,6 +186,7 @@ func internalHTTPCalls(e *echo.Echo, base, id string) []string {
 		"/x/internal/y",                            // not the first segment
 		"https://api.example.com/v/internal/y",     // not the first segment
 		"/internalize",                             // another word
+		"/internal/centrifugo/proxy",               // Centrifugo asks here: no call between services
 		"SALE_INTERNAL_URL is not set",             // prose
 		"the /internal/ratings seam is not served", // prose
 	}

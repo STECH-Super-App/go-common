@@ -346,7 +346,7 @@ func TestNewServer_NoNameStandsTwiceInALogLine(t *testing.T) {
 	assert.True(t, seen["caller_service"])
 }
 
-// A program that does not use NewClient, like Centrifugo, says nothing.
+// A program that does not use NewClient, like grpcurl, says nothing.
 func TestNewServer_AForeignClientIsUnknown(t *testing.T) {
 	client := serveTo(t, grpc.NewClient, nil, func(context.Context) error { return nil })
 	before := callsReceived("Check", "unknown", "missing")

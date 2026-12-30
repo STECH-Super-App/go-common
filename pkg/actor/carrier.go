@@ -59,6 +59,11 @@ func (a Actor) values() [len(headers)]string {
 
 // InjectHTTP writes the actor of ctx on an internal HTTP request to another
 // service and removes any value already there. With no actor nothing is written.
+//
+// Deprecated: services call each other over gRPC, where grpcopts.NewClient sends
+// the actor. Nothing calls this. It goes with the next change to
+// pkg/trustedheaders, whose comment names it: a change there alone would stop
+// the automatic bump in every service.
 func InjectHTTP(ctx context.Context, h http.Header) {
 	a, ok := From(ctx)
 	for i, value := range a.values() {
