@@ -24,6 +24,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"go.uber.org/zap"
 
+	"github.com/STECH-Super-App/go-common/pkg/actor"
 	"github.com/STECH-Super-App/go-common/pkg/clientip"
 	commonErrors "github.com/STECH-Super-App/go-common/pkg/errors"
 	"github.com/STECH-Super-App/go-common/pkg/logger"
@@ -81,11 +82,14 @@ type Config struct {
 //     COMMON_* Reason;
 //   - the validated X-Client-IP, when present, is put on the request context
 //     (clientip.Middleware; read it with clientip.FromContext or FromEcho);
+//   - every request starts as a visitor's (actor.WithVisitor), until the auth
+//     middleware of its route states the person or the agent;
 //   - middleware, outermost first: multipart cleanup, Tracing, requestid,
-//     clientip, RequestLogger, Metrics, Locale, body limit, panic recovery.
-//     Recovery sits INSIDE the logger and the metrics so a panic is still one
-//     access line and one 5xx observation. The multipart cleanup is outermost so
-//     it runs after everything else, on every outcome (see cleanupMultipart).
+//     clientip, RequestLogger, Metrics, Locale, visitor, body limit, panic
+//     recovery. Recovery sits INSIDE the logger and the metrics so a panic is
+//     still one access line and one 5xx observation. The multipart cleanup is
+//     outermost so it runs after everything else, on every outcome (see
+//     cleanupMultipart).
 func New(cfg Config) *echo.Echo {
 	log := cfg.Logger
 	if log == nil {
@@ -120,6 +124,7 @@ func New(cfg Config) *echo.Echo {
 		middleware.RequestLogger(log),
 		middleware.Metrics(),
 		middleware.LocaleMiddleware(),
+		startAsVisitor,
 		bodyLimit(limit),
 		recoverPanics(),
 	)
@@ -147,6 +152,16 @@ func cleanupMultipart() echo.MiddlewareFunc {
 			}()
 			return next(c)
 		}
+	}
+}
+
+// startAsVisitor says who acts until a route's auth middleware knows better, so a
+// call to another service names the visitor of a public page.
+func startAsVisitor(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		req := c.Request()
+		c.SetRequest(req.WithContext(actor.WithVisitor(req.Context())))
+		return next(c)
 	}
 }
 

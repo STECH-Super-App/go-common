@@ -21,21 +21,13 @@ import (
 //		return nil, err
 //	}
 //
-// This is the input half of go-common#75 only; it does not map AppErrors.
+// It states validation failures only; pkg/grpcerr maps AppErrors.
 func GRPC(fields ...commonErrors.FieldError) error {
 	if len(fields) == 0 {
 		return nil
 	}
-	violations := make([]*errdetails.BadRequest_FieldViolation, 0, len(fields))
-	for _, f := range fields {
-		violations = append(violations, &errdetails.BadRequest_FieldViolation{
-			Field:       f.Field,
-			Description: describe(f),
-			Reason:      f.Reason,
-		})
-	}
 	st := status.New(codes.InvalidArgument, fields[0].Reason)
-	withDetails, err := st.WithDetails(&errdetails.BadRequest{FieldViolations: violations})
+	withDetails, err := st.WithDetails(BadRequest(fields))
 	if err != nil {
 		// WithDetails fails only if the detail cannot be marshalled into an
 		// Any, which a generated BadRequest always can; keep the code and
@@ -92,4 +84,18 @@ func formatLimit(v any) string {
 	default:
 		return fmt.Sprint(v)
 	}
+}
+
+// BadRequest is the gRPC detail for field errors: Field, Reason and an English
+// sentence as the Description. GRPC and pkg/grpcerr both state fields this way.
+func BadRequest(fields []commonErrors.FieldError) *errdetails.BadRequest {
+	violations := make([]*errdetails.BadRequest_FieldViolation, 0, len(fields))
+	for _, f := range fields {
+		violations = append(violations, &errdetails.BadRequest_FieldViolation{
+			Field:       f.Field,
+			Description: describe(f),
+			Reason:      f.Reason,
+		})
+	}
+	return &errdetails.BadRequest{FieldViolations: violations}
 }

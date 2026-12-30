@@ -1,18 +1,27 @@
-// Package grpcopts holds the house dial options for outbound gRPC clients, so
-// every service configures its channels the same way and the reasoning lives in
-// one place instead of a dozen copies.
+// Package grpcopts builds every gRPC client (NewClient) and server (NewServer) of
+// the fleet, so every service configures its channels the same way, every call
+// says who makes it, and the reasoning lives in one place instead of a dozen
+// copies.
 package grpcopts
 
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
+	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/resolver"
 
 	"github.com/STECH-Super-App/go-common/pkg/actor"
 	commonErrors "github.com/STECH-Super-App/go-common/pkg/errors"
+	"github.com/STECH-Super-App/go-common/pkg/metrics"
+	"github.com/STECH-Super-App/go-common/pkg/requestid"
 )
 
 // EnvClientIdleTimeout is the environment variable that drives ClientIdleTimeoutFromEnv.
@@ -52,7 +61,7 @@ const DefaultClientIdleTimeout = 30 * time.Minute
 // The paths most likely to break are therefore the ones exercised least, which
 // is also where the failure is hardest to reproduce and easiest to misdiagnose.
 //
-// # Why there is deliberately no keepalive here
+// # Why no keepalive ping is ever sent
 //
 // The instinct is to pair this with keepalive pings. Do not, without changing
 // the servers first. gRPC servers default to EnforcementPolicy.MinTime of 5
@@ -61,7 +70,8 @@ const DefaultClientIdleTimeout = 30 * time.Minute
 // GOAWAY "too_many_pings" and the connection is closed — destroying precisely
 // the idle connections keepalive was meant to preserve. Keepalive needs a
 // server-side EnforcementPolicy to exist first; until then, holding the channel
-// open is the whole of the fix.
+// open is the whole of the fix. (lostPeer switches keepalive on for its side
+// effect only, with an interval that never comes.)
 func ClientIdleTimeout(d time.Duration) grpc.DialOption {
 	return grpc.WithIdleTimeout(normaliseIdleTimeout(d))
 }
@@ -163,34 +173,138 @@ func callTimeoutFromEnv() time.Duration {
 	return d
 }
 
-// ReasonDialFailed is the Reason of the error NewClient returns.
-const ReasonDialFailed = "COMMON_GRPC_DIAL_FAILED"
+// reconnect is how soon a client notices that a service is back. grpc-go waits up
+// to two minutes between its attempts and fails every call meanwhile; our
+// services are one hop away, so an attempt costs nothing.
+var reconnect = grpc.ConnectParams{
+	Backoff: backoff.Config{
+		BaseDelay:  200 * time.Millisecond,
+		Multiplier: backoff.DefaultConfig.Multiplier,
+		Jitter:     backoff.DefaultConfig.Jitter,
+		MaxDelay:   2 * time.Second,
+	},
+	MinConnectTimeout: 5 * time.Second,
+}
+
+// lookUpPerAttempt makes every connection attempt look the name up itself.
+// grpc-go's own lookup follows a schedule that reconnect does not reach: once the
+// cluster DNS has failed, it asks again up to two minutes later.
+func lookUpPerAttempt(target string) string {
+	if u, err := url.Parse(target); err == nil && resolver.Get(u.Scheme) != nil {
+		return target // says itself how to look it up
+	}
+	return "passthrough:///" + target
+}
+
+// lostPeer gives a connection up when sent bytes stay unacknowledged for
+// Timeout. A server that vanishes without closing (a lost node) would otherwise
+// keep the client's one connection, and every call on it, failing for about 15
+// minutes. grpc-go sets that kernel limit only together with keepalive. A ping
+// goes out only while a call is open and Time has passed in silence, so with
+// calls of seconds there is none for a server to object to.
+var lostPeer = keepalive.ClientParameters{Time: 10 * time.Minute, Timeout: 20 * time.Second}
+
+// EnvClientActorMissing says what a client does with a call from a context that
+// does not say who acts (pkg/actor lists where it comes from): "count" (the
+// default) sends it all the same, "refuse" fails it with ReasonActorMissing. Both
+// increment grpc_client_actor_missing_total. The local stack refuses, so that a
+// forgotten job name shows in the tests; where real clients are, no page may fail
+// over a name in a log.
+const EnvClientActorMissing = "GRPC_CLIENT_ACTOR_MISSING"
+
+func refuseMissingActor() bool {
+	switch v := os.Getenv(EnvClientActorMissing); v {
+	case "", "count":
+		return false
+	case "refuse":
+		return true
+	default:
+		panic("grpcopts: " + EnvClientActorMissing + ` must be "count" or "refuse", got "` + v + `"`)
+	}
+}
+
+// requireActor counts a call that does not say who acts, and fails it when refuse
+// is set.
+func requireActor(refuse bool) grpc.UnaryClientInterceptor {
+	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn,
+		invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		if _, ok := actor.From(ctx); !ok && !actor.IsVisitor(ctx) {
+			metrics.GRPCClientActorMissing.WithLabelValues(splitMethod(method)...).Inc()
+			if refuse {
+				return commonErrors.New(http.StatusInternalServerError).
+					Reason(ReasonActorMissing).
+					Message("grpc: " + method + " called from a context that does not say who acts").
+					Build()
+			}
+		}
+		return invoker(ctx, method, req, reply, cc, opts...)
+	}
+}
+
+// splitMethod turns "/package.Service/Method" into its two metric labels.
+func splitMethod(full string) []string {
+	return []string{strings.TrimPrefix(path.Dir(full), "/"), path.Base(full)}
+}
+
+// openingStream runs a unary client interceptor around the opening of a stream.
+// Only for one that prepares the context or refuses the call: it is done before
+// the first message goes out.
+func openingStream(prepare grpc.UnaryClientInterceptor) grpc.StreamClientInterceptor {
+	return func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string,
+		streamer grpc.Streamer, opts ...grpc.CallOption) (stream grpc.ClientStream, err error) {
+		err = prepare(ctx, method, nil, nil, cc, func(ctx context.Context, _ string, _, _ any,
+			_ *grpc.ClientConn, opts ...grpc.CallOption) error {
+			var openErr error
+			stream, openErr = streamer(ctx, desc, cc, method, opts...)
+			return openErr
+		}, opts...)
+		return stream, err
+	}
+}
+
+const (
+	// ReasonDialFailed is the Reason of the error NewClient returns.
+	ReasonDialFailed = "COMMON_GRPC_DIAL_FAILED"
+	// ReasonActorMissing is the Reason of a call refused because its context does
+	// not say who acts (EnvClientActorMissing).
+	ReasonActorMissing = "COMMON_GRPC_ACTOR_MISSING"
+)
 
 // NewClient is the fleet's one gRPC client constructor: grpc.NewClient with the
-// house defaults already applied — no proxy (grpc.WithNoProxy), the idle timeout
-// (ClientIdleTimeoutFromEnv), the default per-call deadline
-// (DefaultCallTimeoutFromEnv) and the actor of the calling context sent along
-// (actor.UnaryClientInterceptor) — followed by the caller's own options, which
-// win where they overlap. It adds no transport credentials: pass
-// grpc.WithTransportCredentials as before.
+// house defaults already applied — the idle timeout (ClientIdleTimeoutFromEnv),
+// the default per-call deadline (DefaultCallTimeoutFromEnv), quick recovery after
+// an outage (reconnect, lookUpPerAttempt, lostPeer) and no proxy — followed by the
+// caller's own options, which win where they overlap. It adds no transport
+// credentials: pass grpc.WithTransportCredentials as before.
 //
-// Internal gRPC is always dialled directly, never through HTTPS_PROXY /
-// HTTP_PROXY: grpc-go honours those variables by default, so a proxy variable
-// that reached a pod would tunnel every backend call into the egress proxy
-// (egress design §4.4, go-common#140). Provider calls that must go out through
-// egress use HTTP clients, not this constructor.
+// Every call, a stream too, says who makes it: the name of this service, who acts
+// (actor.UnaryClientInterceptor; a context that does not say: EnvClientActorMissing)
+// and the request id (requestid.ClientInterceptor).
 //
 // .golangci.strict.yml bans a bare grpc.NewClient / grpc.Dial outside this
 // package, so a service cannot dial a channel that waits forever.
 //
-// A failure is a typed 500 (Critical Rule 7) with the grpc error as its cause.
+// A failure is a typed 500 (Critical Rule 7) with the grpc error as its cause. It
+// panics on an unknown value of EnvClientActorMissing.
 func NewClient(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
-	all := make([]grpc.DialOption, 0, len(opts)+4)
-	all = append(all, grpc.WithNoProxy(), ClientIdleTimeoutFromEnv(), DefaultCallTimeoutFromEnv(),
-		grpc.WithChainUnaryInterceptor(actor.UnaryClientInterceptor()))
+	introduce := []grpc.UnaryClientInterceptor{
+		requireActor(refuseMissingActor()), actor.UnaryClientInterceptor(), requestid.ClientInterceptor(),
+	}
+	introduceStream := make([]grpc.StreamClientInterceptor, len(introduce))
+	for i, interceptor := range introduce {
+		introduceStream[i] = openingStream(interceptor)
+	}
+
+	all := make([]grpc.DialOption, 0, len(opts)+7)
+	all = append(all, ClientIdleTimeoutFromEnv(), DefaultCallTimeoutFromEnv(),
+		grpc.WithConnectParams(reconnect), grpc.WithKeepaliveParams(lostPeer),
+		grpc.WithChainUnaryInterceptor(introduce...), grpc.WithChainStreamInterceptor(introduceStream...),
+		// Our own services are never reached through the outbound proxy (network
+		// isolation), and grpc-go obeys HTTPS_PROXY unless told not to.
+		grpc.WithNoProxy())
 	all = append(all, opts...)
 
-	conn, err := grpc.NewClient(target, all...) //nolint:forbidigo // this IS the helper the guard sends everyone to
+	conn, err := grpc.NewClient(lookUpPerAttempt(target), all...) //nolint:forbidigo // this IS the helper the guard sends everyone to
 	if err != nil {
 		return nil, commonErrors.New(http.StatusInternalServerError).
 			Reason(ReasonDialFailed).

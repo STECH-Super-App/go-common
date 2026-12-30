@@ -19,9 +19,12 @@ import (
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/STECH-Super-App/go-common/pkg/actor"
+	"github.com/STECH-Super-App/go-common/pkg/auth"
 	"github.com/STECH-Super-App/go-common/pkg/clientip"
 	commonErrors "github.com/STECH-Super-App/go-common/pkg/errors"
 	"github.com/STECH-Super-App/go-common/pkg/httpserver"
+	"github.com/STECH-Super-App/go-common/pkg/middleware"
 	"github.com/STECH-Super-App/go-common/pkg/requestid"
 	"github.com/STECH-Super-App/go-common/pkg/response"
 )
@@ -64,6 +67,29 @@ func TestNew_ConfigOverridesDefaults(t *testing.T) {
 	assert.Equal(t, 3*time.Second, e.Server.WriteTimeout)
 	assert.Equal(t, 4*time.Second, e.Server.IdleTimeout)
 	assert.Equal(t, 4096, e.Server.MaxHeaderBytes)
+}
+
+// A call to another service made while serving a public page then names a visitor.
+func TestNew_ARequestIsAVisitorsUntilAuthSaysWho(t *testing.T) {
+	const userID = "11111111-1111-4111-8111-111111111111"
+	var visitor bool
+	var got actor.Actor
+	handler := func(c echo.Context) error {
+		visitor = actor.IsVisitor(c.Request().Context())
+		got, _ = actor.From(c.Request().Context())
+		return c.NoContent(http.StatusNoContent)
+	}
+	e := httpserver.New(httpserver.Config{})
+	e.GET("/page", handler, middleware.OptionalAuthMiddleware)
+
+	do(e, httptest.NewRequest(http.MethodGet, "/page", nil))
+	assert.True(t, visitor)
+
+	signedIn := httptest.NewRequest(http.MethodGet, "/page", nil)
+	signedIn.Header.Set(auth.HeaderUserID, userID)
+	do(e, signedIn)
+	assert.False(t, visitor)
+	assert.Equal(t, userID, got.UserID())
 }
 
 func TestNew_BodyOverTheLimitIs413WithTheStandardEnvelope(t *testing.T) {
