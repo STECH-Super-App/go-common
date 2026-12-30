@@ -84,9 +84,12 @@ type Config struct {
 //     (clientip.Middleware; read it with clientip.FromContext or FromEcho);
 //   - every request starts as a visitor's (actor.WithVisitor), until the auth
 //     middleware of its route states the person or the agent;
-//   - middleware, outermost first: Tracing, requestid, clientip, RequestLogger,
-//     Metrics, Locale, visitor, body limit, panic recovery. Recovery sits INSIDE the logger and
-//     the metrics so a panic is still one access line and one 5xx observation.
+//   - middleware, outermost first: multipart cleanup, Tracing, requestid,
+//     clientip, RequestLogger, Metrics, Locale, visitor, body limit, panic
+//     recovery. Recovery sits INSIDE the logger and the metrics so a panic is
+//     still one access line and one 5xx observation. The multipart cleanup is
+//     outermost so it runs after everything else, on every outcome (see
+//     cleanupMultipart).
 func New(cfg Config) *echo.Echo {
 	log := cfg.Logger
 	if log == nil {
@@ -114,6 +117,7 @@ func New(cfg Config) *echo.Echo {
 	}
 
 	e.Use(
+		cleanupMultipart(),
 		middleware.Tracing(),
 		requestid.Middleware(),
 		clientip.Middleware(),
@@ -125,6 +129,30 @@ func New(cfg Config) *echo.Echo {
 		recoverPanics(),
 	)
 	return e
+}
+
+// cleanupMultipart removes the temp files of a parsed multipart form once the
+// request is done — success, error or recovered panic alike.
+//
+// Why it is needed: net/http deletes multipart temp files only from the
+// *http.Request it built itself. Tracing, requestid, clientip, RequestLogger and
+// Locale each hand the handler a req.WithContext shallow copy, so a handler's
+// c.FormFile / c.MultipartForm parses into a copy the server never looks at,
+// and every part that spilled to disk stayed in /tmp until the container
+// restarted — rejected uploads included (go-common#100). c.Request() here is
+// the last copy the chain installed, i.e. the one the handler parsed, however
+// many middlewares copied it.
+func cleanupMultipart() echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			defer func() {
+				if form := c.Request().MultipartForm; form != nil {
+					_ = form.RemoveAll()
+				}
+			}()
+			return next(c)
+		}
+	}
 }
 
 // startAsVisitor says who acts until a route's auth middleware knows better, so a

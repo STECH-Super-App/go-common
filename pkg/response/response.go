@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 
 	"github.com/labstack/echo/v4"
 	"go.uber.org/zap"
@@ -83,9 +82,11 @@ func Accepted(c echo.Context, data interface{}) error {
 // HTTP status class (5xx→Error, 4xx→Warn) so a routine 401/404 does not inflate
 // the error-rate sparkline.
 //
-// When LOG_EMPTY_REASON_WARN=true, a warn log is emitted whenever an *AppError
-// with empty Reason is serialized. Used during the migration sweep to catch
-// throw sites that haven't been updated yet.
+// An *AppError serialized with an empty Reason is always warn-logged through
+// the same request-scoped logger: an error without a Reason has no i18n key and
+// breaks Critical Rule 7 (Typed errors only) in every environment. The warning
+// used to need LOG_EMPTY_REASON_WARN=true, which no environment ever set, so it
+// never fired (go-common#99).
 func JSONError(c echo.Context, err error) error {
 	out := &Error{
 		Code:    http.StatusInternalServerError,
@@ -107,7 +108,7 @@ func JSONError(c echo.Context, err error) error {
 		out.Details = appErr.Details
 		logReason = appErr.Reason
 
-		if appErr.Reason == "" && os.Getenv("LOG_EMPTY_REASON_WARN") == "true" {
+		if appErr.Reason == "" {
 			logger.FromContext(c.Request().Context()).Warn("AppError serialized with empty Reason",
 				zap.Int("code", appErr.Code),
 				zap.String("message", appErr.Message),

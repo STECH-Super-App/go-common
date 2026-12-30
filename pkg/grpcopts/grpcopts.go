@@ -36,6 +36,12 @@ const DefaultClientIdleTimeout = 30 * time.Minute
 // ClientIdleTimeout configures how long a channel may sit without RPCs before
 // grpc-go tears it down. Pass 0 to disable idling entirely.
 //
+// Only exactly 0 disables idling: grpc-go takes a negative duration as an
+// already-expired timer, so the channel would idle after every RPC and the next
+// call would pay a full reconnect. A negative d is therefore treated as a typo
+// and falls back to DefaultClientIdleTimeout, the same as a negative
+// GRPC_CLIENT_IDLE_TIMEOUT does (go-common#93).
+//
 // # Why this is a house standard rather than a per-service detail
 //
 // After the idle timeout a channel enters idle mode and shuts down its
@@ -67,7 +73,16 @@ const DefaultClientIdleTimeout = 30 * time.Minute
 // open is the whole of the fix. (lostPeer switches keepalive on for its side
 // effect only, with an interval that never comes.)
 func ClientIdleTimeout(d time.Duration) grpc.DialOption {
-	return grpc.WithIdleTimeout(d)
+	return grpc.WithIdleTimeout(normaliseIdleTimeout(d))
+}
+
+// normaliseIdleTimeout is the one place a negative idle timeout becomes the
+// default, so the exported door and the environment door cannot disagree.
+func normaliseIdleTimeout(d time.Duration) time.Duration {
+	if d < 0 {
+		return DefaultClientIdleTimeout
+	}
+	return d
 }
 
 // ClientIdleTimeoutFromEnv reads GRPC_CLIENT_IDLE_TIMEOUT and returns the
@@ -90,10 +105,10 @@ func clientIdleTimeoutFromEnv() time.Duration {
 		return DefaultClientIdleTimeout
 	}
 	d, err := time.ParseDuration(raw)
-	if err != nil || d < 0 {
+	if err != nil {
 		return DefaultClientIdleTimeout
 	}
-	return d
+	return normaliseIdleTimeout(d)
 }
 
 // EnvClientCallTimeout is the environment variable that drives

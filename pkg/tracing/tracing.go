@@ -99,15 +99,30 @@ func Init(serviceName string) (shutdown func(context.Context) error, err error) 
 // is the same identity string used as the Prometheus job and the Loki stream
 // label — Tempo's search API and Grafana's log↔trace pivot both key on it.
 //
-// Merging with the SDK default (host, OS, telemetry SDK attributes) can fail
-// when the two carry different schema URLs. That is never a reason to fail
-// startup, so the failure degrades to the service-name-only resource: a span
-// with fewer attributes is worth infinitely more than a service that will not
-// boot (trap §9.16).
+// The service-name resource is built SCHEMALESS on purpose. sdkresource.Default()
+// (telemetry.sdk.*, host and process attributes) carries the schema URL of
+// whichever otel/sdk the consuming service resolves, while a resource stamped
+// with this package's semconv import carries a fixed one; on any sdk whose
+// schema differs, Merge fails with ErrSchemaURLConflict. That used to happen on
+// every service that resolved a newer sdk than go-common pins (go-common#125):
+// a WARN at every boot and spans without telemetry.sdk.*. A merge in which one
+// side has no schema URL never conflicts and keeps the other side's, so the
+// result carries Default()'s schema whatever sdk the service builds with.
+//
+// Should the merge still fail, that is never a reason to fail startup: it
+// degrades to the service-name-only resource, because a span with fewer
+// attributes is worth infinitely more than a service that will not boot (trap
+// §9.16).
 func serviceResource(serviceName string) *sdkresource.Resource {
-	named := sdkresource.NewWithAttributes(semconv.SchemaURL, semconv.ServiceName(serviceName))
+	return withServiceName(sdkresource.Default(), serviceName)
+}
 
-	merged, err := sdkresource.Merge(sdkresource.Default(), named)
+// withServiceName merges service.name over base; split from serviceResource so
+// a test can stand in for the Default() of an sdk with another schema URL.
+func withServiceName(base *sdkresource.Resource, serviceName string) *sdkresource.Resource {
+	named := sdkresource.NewSchemaless(semconv.ServiceName(serviceName))
+
+	merged, err := sdkresource.Merge(base, named)
 	if err != nil {
 		logger.Warn("tracing: falling back to a minimal resource",
 			zap.String("service", serviceName),
