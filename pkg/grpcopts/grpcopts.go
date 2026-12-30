@@ -280,7 +280,7 @@ func NewClient(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error)
 		introduceStream[i] = openingStream(interceptor)
 	}
 
-	all := make([]grpc.DialOption, 0, len(opts)+7)
+	all := make([]grpc.DialOption, 0, len(opts)+8)
 	all = append(all, ClientIdleTimeoutFromEnv(), DefaultCallTimeoutFromEnv(),
 		grpc.WithConnectParams(reconnect), grpc.WithKeepaliveParams(lostPeer),
 		grpc.WithChainUnaryInterceptor(introduce...), grpc.WithChainStreamInterceptor(introduceStream...),
@@ -288,6 +288,14 @@ func NewClient(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error)
 		// isolation), and grpc-go obeys HTTPS_PROXY unless told not to.
 		grpc.WithNoProxy())
 	all = append(all, opts...)
+	// No DNS TXT service-config lookup (`_grpc_config.<host>`) for a target that
+	// names the dns resolver itself; the others never use it (lookUpPerAttempt).
+	// grpc-go makes it after the address lookup and reports the address only when
+	// it returns, so a fresh channel's first call waits for it. Where the TXT query
+	// goes unanswered, the wait outlasts the call's deadline. No fleet service
+	// publishes a service config in DNS; one set with grpc.WithDefaultServiceConfig
+	// still applies.
+	all = append(all, grpc.WithDisableServiceConfig())
 
 	conn, err := grpc.NewClient(lookUpPerAttempt(target), all...) //nolint:forbidigo // this IS the helper the guard sends everyone to
 	if err != nil {
