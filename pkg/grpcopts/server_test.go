@@ -112,7 +112,8 @@ func TestNewServer_WhatTheCallerReadsAndWhatTheServerLogs(t *testing.T) {
 		cause  string // text the server log must hold and the caller must not see
 	}{
 		{"success", nil, codes.OK, "", noLog, ""},
-		{"expected refusal", appError(404, "ORDER_NOT_FOUND"), codes.NotFound, "ORDER_NOT_FOUND", zapcore.WarnLevel, ""},
+		{"not found", appError(404, "ORDER_NOT_FOUND"), codes.NotFound, "ORDER_NOT_FOUND", zapcore.InfoLevel, ""},
+		{"expected refusal", appError(409, "ORDER_STATE_CONFLICT"), codes.Aborted, "ORDER_STATE_CONFLICT", zapcore.WarnLevel, ""},
 		{
 			"internal", commonErrors.New(500).Reason("ORDER_INTERNAL").Message("english").Cause(errors.New("disk full")).Build(),
 			codes.Internal, "ORDER_INTERNAL", zapcore.ErrorLevel, "disk full",

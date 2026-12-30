@@ -118,9 +118,7 @@ func callerFields(ctx context.Context) []zap.Field {
 }
 
 // logFailures puts the request's logger on the context and logs every call that
-// was not answered OK, with its Reason: a fault as Error, a refusal as Warn, as
-// response.JSONError does for HTTP. A fault after the caller cancelled or ran out
-// of time is a Warn too: mostly it is our own query, cut short by that.
+// was not answered OK, with its Reason and at failureLevel.
 //
 // It runs outside the error mapping, so it sees the answer's code; the mapped
 // error still wraps the handler's own, which is what gets logged.
@@ -138,19 +136,31 @@ func logFailures(log *zap.Logger) grpc.UnaryServerInterceptor {
 			return resp, nil
 		}
 		code, gaveUp := status.Code(err), ctx.Err()
-		level := zapcore.WarnLevel
-		if gaveUp == nil && (code == codes.Internal || code == codes.Unknown) {
-			level = zapcore.ErrorLevel
-		}
 		cause := errors.Unwrap(err)
 		if cause == nil {
 			cause = err
 		}
 		refusal, _ := grpcerr.From(err)
-		requestLog.Log(level, "grpc request failed",
+		requestLog.Log(failureLevel(code, gaveUp), "grpc request failed",
 			zap.Stringer("grpc_code", code), zap.String("reason", refusal.Reason), zap.Error(cause),
 			zap.NamedError("caller_gave_up", gaveUp))
 		return resp, err
+	}
+}
+
+// failureLevel is a fault as Error and a refusal as Warn, as response.JSONError
+// does for HTTP. NotFound is Info: between services it is mostly the plain answer
+// to «do you have this?» (a free slot, a new phone number), and as a Warn it would
+// bury the refusals that matter. A fault after the caller cancelled or ran out of
+// time is a Warn: mostly it is our own query, cut short by that.
+func failureLevel(code codes.Code, gaveUp error) zapcore.Level {
+	switch {
+	case code == codes.NotFound:
+		return zapcore.InfoLevel
+	case gaveUp == nil && (code == codes.Internal || code == codes.Unknown):
+		return zapcore.ErrorLevel
+	default:
+		return zapcore.WarnLevel
 	}
 }
 
