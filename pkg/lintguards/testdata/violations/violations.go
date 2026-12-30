@@ -186,6 +186,7 @@ func internalHTTPCalls(e *echo.Echo, base, id string) []string {
 		"/x/internal/y",                            // not the first segment
 		"https://api.example.com/v/internal/y",     // not the first segment
 		"/internalize",                             // another word
+		"/internal/centrifugo/proxy",               // Centrifugo asks here: no call between services
 		"SALE_INTERNAL_URL is not set",             // prose
 		"the /internal/ratings seam is not served", // prose
 	}

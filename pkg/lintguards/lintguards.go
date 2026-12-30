@@ -78,6 +78,8 @@ type Rule struct {
 	// list can name (TopicNameLiterals: any Kafka topic name, or a piece of one;
 	// InternalHTTPCalls: any internal route).
 	Matches *regexp.Regexp
+	// Except, when set, lets a literal pass that Matches would ban.
+	Except *regexp.Regexp
 	// HeaderKeys, when set, bans these header names (case-insensitively) as the
 	// key of a header access: the argument of .Get/.Values/.Peek/.Set/.Add/.Del or
 	// the index of a .Header[...] map. The same word as a CORS allow-list entry, a
@@ -331,16 +333,24 @@ var internalHTTPShaped = regexp.MustCompile(
 	`^(?:(?:(?:(?:[a-zA-Z][a-zA-Z0-9+.-]*|%s)://[^/\s]*|(?:%[sv](?::(?:%[sd]|[0-9]+))?)+)?/internal(?:[/?]\S*)?)` +
 		`|[A-Z0-9_]*_INTERNAL_URL)$`)
 
+// centrifugoRoute matches a route on which Centrifugo asks chat-service.
+// Centrifugo is an interface for the apps, like api-gateway, not one of our
+// services, so its calls stay HTTP (owner decision, 30.12.2026). The same path
+// behind a host is one of our services calling, and stays banned.
+var centrifugoRoute = regexp.MustCompile(`^/internal/centrifugo(?:/\S*)?$`)
+
 // InternalHTTPCalls bans the literals of a service-to-service HTTP call: an
 // "/internal/..." route or address and a *_INTERNAL_URL setting. Services call
-// each other over gRPC only (owner decision, 28.12.2026). A file that names such
-// a route for another reason (api-gateway refuses them) is exempted with that
-// reason. A path joined from bare words is not seen: a net, not a proof.
+// each other over gRPC only (owner decision, 28.12.2026); the routes Centrifugo
+// asks are no such call and pass. A file that names an internal route for another
+// reason (api-gateway refuses them) is exempted with that reason. A path joined
+// from bare words is not seen: a net, not a proof.
 func InternalHTTPCalls() Rule {
 	return Rule{
 		Name:    "internal HTTP call",
 		Message: "services call each other over gRPC; add an RPC to proto-contracts",
 		Matches: internalHTTPShaped,
+		Except:  centrifugoRoute,
 	}
 }
 
@@ -664,7 +674,7 @@ func (s *fileScan) basicLit(n *ast.BasicLit) {
 		if len(r.SQLTables) > 0 && sqlNamesTable(val, r.SQLTables) {
 			s.add(r.Name, n.Pos())
 		}
-		if r.Matches != nil && r.Matches.MatchString(val) {
+		if r.Matches != nil && r.Matches.MatchString(val) && (r.Except == nil || !r.Except.MatchString(val)) {
 			s.add(r.Name, n.Pos())
 		}
 	}
