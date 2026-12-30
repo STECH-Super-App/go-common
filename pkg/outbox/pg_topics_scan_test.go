@@ -15,15 +15,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// seedBacklog inserts n pending rows over the given topics, oldest topic first.
+// seedBacklog inserts n pending rows over the given topics, oldest topic first,
+// then vacuums them so the reads under test can run as index-only scans.
+//
+// The INSERT commits synchronously whatever the server's setting
+// (go-common#165). VACUUM marks a page all-visible only when its tuples carry
+// the xmin-committed hint bit, and Postgres sets that bit only once the commit
+// record is flushed. On a server running synchronous_commit=off, a VACUUM a
+// few milliseconds later found the commit unflushed and marked no page. Every
+// index-only scan then read the heap, and the buffer counts these tests
+// compare no longer measured the query.
 func seedBacklog(t *testing.T, pool *pgxpool.Pool, topics []string, n int) {
 	t.Helper()
-	_, err := pool.Exec(context.Background(), `
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `SET LOCAL synchronous_commit = on`)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `
 		INSERT INTO outbox_messages (aggregate_type, aggregate_id, event_type, topic, key, payload, created_at)
 		SELECT 'a', i::text, 'e', ($1::text[])[1 + (i % $2::int)], i::text, '{}', NOW() - ((n - i) || ' ms')::interval
 		FROM (SELECT i, $3::int AS n FROM generate_series(1, $3::int) i) g`, topics, len(topics), n)
 	require.NoError(t, err)
-	_, err = pool.Exec(context.Background(), `VACUUM ANALYZE outbox_messages`)
+	require.NoError(t, tx.Commit(ctx))
+	_, err = pool.Exec(ctx, `VACUUM ANALYZE outbox_messages`)
 	require.NoError(t, err)
 }
 
