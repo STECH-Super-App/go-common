@@ -83,6 +83,10 @@ func dial() (*grpc.ClientConn, error) {
 	return grpc.NewClient("x:1") // want forbidigo: grpc.NewClient
 }
 
+func bareGRPCServer() *grpc.Server {
+	return grpc.NewServer() // lintguards: hand-built gRPC server
+}
+
 func cjson(c echo.Context) error {
 	return c.JSON(200, nil)
 }
@@ -165,6 +169,26 @@ func topicNamePieces(base, group string) []string {
 		"media.events.dlq.chat",  // lintguards: Kafka topic name literal
 		base + ".retry." + group, // lintguards: Kafka topic name literal
 		"%s.dlq.%s",              // lintguards: Kafka topic name literal
+	}
+}
+
+// --- internal HTTP calls: services call each other over gRPC ---
+
+func internalHTTPCalls(e *echo.Echo, base, id string) []string {
+	_ = e.Group("/internal") // lintguards: internal HTTP call
+	return []string{
+		base + "/internal/ratings?" + id,           // lintguards: internal HTTP call
+		"%s/internal/rent/listings/%s",             // lintguards: internal HTTP call
+		"%s:%d/internal/users",                     // lintguards: internal HTTP call
+		"http://sale-service-nginx/internal/geo",   // lintguards: internal HTTP call
+		os.Getenv("SALE_INTERNAL_URL"),             // lintguards: internal HTTP call
+		"order-service/internal/domain/order",      // an import path
+		"/x/internal/y",                            // not the first segment
+		"https://api.example.com/v/internal/y",     // not the first segment
+		"/internalize",                             // another word
+		"/internal/centrifugo/proxy",               // Centrifugo asks here: no call between services
+		"SALE_INTERNAL_URL is not set",             // prose
+		"the /internal/ratings seam is not served", // prose
 	}
 }
 

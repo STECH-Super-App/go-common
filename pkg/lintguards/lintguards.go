@@ -13,8 +13,8 @@
 //     SQL statements that name a table a go-common package owns (whole
 //     identifiers in statement position: FROM, INTO, UPDATE, JOIN, TABLE — not a
 //     column or a longer table name that merely contains the word),
-//   - uses of a banned package member (events.NewMemoryDeduplicator; with
-//     OnlyUnder, pgxpool.Pool inside the handler packages),
+//   - uses of a banned package member (events.NewMemoryDeduplicator,
+//     grpc.NewServer; with OnlyUnder, pgxpool.Pool inside the handler packages),
 //   - a route path with a version segment (e.GET("/v1/x", h)): only api-gateway
 //     owns API versions,
 //   - a string literal that names a Kafka topic or a piece of one ("user.events",
@@ -75,8 +75,11 @@ type Rule struct {
 	// (conversation_processed_events) and a word inside a message do not match.
 	SQLTables []string
 	// Matches, when set, bans a string literal that matches it: a shape no fixed
-	// list can name (TopicNameLiterals: any Kafka topic name, or a piece of one).
+	// list can name (TopicNameLiterals: any Kafka topic name, or a piece of one;
+	// InternalHTTPCalls: any internal route).
 	Matches *regexp.Regexp
+	// Except, when set, lets a literal pass that Matches would ban.
+	Except *regexp.Regexp
 	// HeaderKeys, when set, bans these header names (case-insensitively) as the
 	// key of a header access: the argument of .Get/.Values/.Peek/.Set/.Add/.Del or
 	// the index of a .Header[...] map. The same word as a CORS allow-list entry, a
@@ -238,6 +241,17 @@ func LegacyEventHandlers() Rule {
 	}
 }
 
+// GRPCServers bans a bare grpc.NewServer: grpcopts.NewServer reads who calls,
+// logs a refused call with its cause, survives a panic and states typed errors. A
+// test server outside a _test.go file is exempted with that reason.
+func GRPCServers() Rule {
+	return Rule{
+		Name:     "hand-built gRPC server",
+		Message:  "build it with go-common/pkg/grpcopts.NewServer: it reads and counts who calls, logs failures, recovers panics and maps errors",
+		Selector: &TypeRef{ImportPath: "google.golang.org/grpc", Name: "NewServer"},
+	}
+}
+
 // NoPoolIn bans naming *pgxpool.Pool in the given directories: the packages that
 // hold event handlers must write through the transaction the dispatcher hands
 // them, never through a pool (that is a second transaction, outside the
@@ -310,6 +324,36 @@ func TopicNameLiterals() Rule {
 	}
 }
 
+// internalHTTPShaped matches a whole literal that names an internal HTTP route
+// or its address: a path whose first segment is "internal", bare or after
+// "scheme://host" or format verbs ("%s/internal/%s", "%s:%d/internal/x"), and an
+// environment name ending in _INTERNAL_URL. An import path or a deeper segment
+// ("/x/internal/y") has neither prefix, and text with whitespace is prose.
+var internalHTTPShaped = regexp.MustCompile(
+	`^(?:(?:(?:(?:[a-zA-Z][a-zA-Z0-9+.-]*|%s)://[^/\s]*|(?:%[sv](?::(?:%[sd]|[0-9]+))?)+)?/internal(?:[/?]\S*)?)` +
+		`|[A-Z0-9_]*_INTERNAL_URL)$`)
+
+// centrifugoRoute matches a route on which Centrifugo asks chat-service.
+// Centrifugo is an interface for the apps, like api-gateway, not one of our
+// services, so its calls stay HTTP (owner decision, 30.12.2026). The same path
+// behind a host is one of our services calling, and stays banned.
+var centrifugoRoute = regexp.MustCompile(`^/internal/centrifugo(?:/\S*)?$`)
+
+// InternalHTTPCalls bans the literals of a service-to-service HTTP call: an
+// "/internal/..." route or address and a *_INTERNAL_URL setting. Services call
+// each other over gRPC only (owner decision, 28.12.2026); the routes Centrifugo
+// asks are no such call and pass. A file that names an internal route for another
+// reason (api-gateway refuses them) is exempted with that reason. A path joined
+// from bare words is not seen: a net, not a proof.
+func InternalHTTPCalls() Rule {
+	return Rule{
+		Name:    "internal HTTP call",
+		Message: "services call each other over gRPC; add an RPC to proto-contracts",
+		Matches: internalHTTPShaped,
+		Except:  centrifugoRoute,
+	}
+}
+
 // DefaultRules is every rule above that needs no per-service input and no
 // finished migration: LegacyEventHandlers and NoPoolIn are opt-in.
 func DefaultRules() []Rule {
@@ -317,7 +361,8 @@ func DefaultRules() []Rule {
 		KafkaWriterLiterals(), HTTPClientLiterals(), ClientAddressHeaderLiterals(),
 		IdempotencyKeyHeaderLiterals(), HandRolledIdempotencyTables(),
 		HandRolledDeduplicator(), HandRolledOutbox(), OutboxMessageLiterals(), MemoryDeduplicator(),
-		APIVersionHeaderReads(), VersionSegmentInRoutes(), TopicNameLiterals(),
+		APIVersionHeaderReads(), VersionSegmentInRoutes(), TopicNameLiterals(), InternalHTTPCalls(),
+		GRPCServers(),
 	}
 }
 
@@ -629,7 +674,7 @@ func (s *fileScan) basicLit(n *ast.BasicLit) {
 		if len(r.SQLTables) > 0 && sqlNamesTable(val, r.SQLTables) {
 			s.add(r.Name, n.Pos())
 		}
-		if r.Matches != nil && r.Matches.MatchString(val) {
+		if r.Matches != nil && r.Matches.MatchString(val) && (r.Except == nil || !r.Except.MatchString(val)) {
 			s.add(r.Name, n.Pos())
 		}
 	}
