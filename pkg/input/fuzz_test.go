@@ -8,6 +8,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/STECH-Super-App/go-common/pkg/input"
 )
 
@@ -16,6 +18,7 @@ func addTextSeeds(f *testing.F) {
 		"", " ", "hello", "  hi  ", "a\x00b", "\x00", "line\nline", "\t\r\n",
 		"\u202Eevil", "a\u2028b", "\U0001F469\u200D\U0001F4BB", "\uFEFF\u200B",
 		"\uFE0F", "\u3164", "\xc3\x28", "абвгдеж", strings.Repeat("я", 40),
+		"большо\u0438\u0306", "\u0435\u0308ж", "\u0F40\u0F73", "a\u0323\u0302", "\u0306x",
 	} {
 		f.Add(s, 8)
 	}
@@ -33,6 +36,9 @@ func checkTextInvariants(t *testing.T, label, raw, out string, f *input.Failure,
 	}
 	if n := utf8.RuneCountInString(out); n > maxRunes {
 		t.Fatalf("%s(%q): output %d runes > maxRunes %d", label, raw, n, maxRunes)
+	}
+	if !norm.NFC.IsNormalString(out) {
+		t.Fatalf("%s(%q): output %q is not NFC (go-common#154)", label, raw, out)
 	}
 	for _, r := range out {
 		contentWhitespace := multiLine && (r == '\t' || r == '\n' || r == '\r')
@@ -63,6 +69,24 @@ func checkTextInvariants(t *testing.T, label, raw, out string, f *input.Failure,
 	}
 }
 
+// checkKeepForm: KeepForm differs from the plain call in the normalisation
+// alone. The verdicts agree — except COMMON_TEXT_TOO_LONG, since the cap counts
+// the form returned and NFC can shorten or lengthen it — and an accepted value
+// normalises to the plain call's value.
+func checkKeepForm(t *testing.T, label, raw, out string, f *input.Failure, kept string, kf *input.Failure, maxRunes int) {
+	tooLong := func(x *input.Failure) bool { return x != nil && x.Reason == input.ReasonTextTooLong }
+	switch {
+	case tooLong(f) || tooLong(kf):
+		if kf == nil && utf8.RuneCountInString(kept) > maxRunes {
+			t.Fatalf("%s(%q, KeepForm): %d runes > maxRunes %d", label, raw, utf8.RuneCountInString(kept), maxRunes)
+		}
+	case (f == nil) != (kf == nil), f != nil && f.Reason != kf.Reason:
+		t.Fatalf("%s(%q): plain %v, KeepForm %v", label, raw, f, kf)
+	case f == nil && norm.NFC.String(kept) != out:
+		t.Fatalf("%s(%q): KeepForm %q does not normalise to %q", label, raw, kept, out)
+	}
+}
+
 func clampMax(maxRunes int) int {
 	if maxRunes < 0 {
 		maxRunes = -maxRunes
@@ -76,6 +100,8 @@ func FuzzLine(f *testing.F) {
 		maxRunes = clampMax(maxRunes)
 		out, fail := input.Line(raw, maxRunes)
 		checkTextInvariants(t, "Line", raw, out, fail, maxRunes, false)
+		kept, keptFail := input.Line(raw, maxRunes, input.KeepForm())
+		checkKeepForm(t, "Line", raw, out, fail, kept, keptFail, maxRunes)
 		for _, r := range out {
 			if r == '\t' || r == '\n' || r == '\r' || r == 0x2028 || r == 0x2029 || r == 0x202E {
 				t.Fatalf("Line(%q): single-line output holds U+%04X", raw, r)
@@ -90,6 +116,8 @@ func FuzzBody(f *testing.F) {
 		maxRunes = clampMax(maxRunes)
 		out, fail := input.Body(raw, maxRunes)
 		checkTextInvariants(t, "Body", raw, out, fail, maxRunes, true)
+		kept, keptFail := input.Body(raw, maxRunes, input.KeepForm())
+		checkKeepForm(t, "Body", raw, out, fail, kept, keptFail, maxRunes)
 	})
 }
 
