@@ -1,6 +1,6 @@
 // Package requestid is the fleet's request-id standard: one header spelling,
 // one validation rule, one context key, one place that mints an id, and the
-// helpers that carry it onward over REST and gRPC.
+// helpers that carry it onward over gRPC.
 //
 // # Why it is its own package
 //
@@ -33,16 +33,16 @@
 //     re-stamps the request header, echoes it on the response and parks it on
 //     the request context, where middleware.RequestLogger picks it up as the
 //     request_id log field.
-//   - Inject (REST) and ClientInterceptor (gRPC) carry the parked id onward.
+//   - ClientInterceptor carries the parked id onward.
 //
 // # Where validation happens
 //
 // Every INGRESS validates — Middleware on the HTTP header, FromGRPCContext on
 // incoming metadata — because that is where bytes this process did not write
 // arrive. IntoContext does not: it is the low-level primitive, and a silent drop
-// there would hide a caller's mistake. Egress (Inject, ClientInterceptor)
-// forwards whatever is parked; the receiving service validates it on arrival,
-// which is the only place with standing to.
+// there would hide a caller's mistake. Egress (ClientInterceptor) forwards
+// whatever is parked; the receiving service validates it on arrival, which is
+// the only place with standing to.
 //
 // # request_id is a log FIELD, never a label
 //
@@ -55,7 +55,6 @@ package requestid
 
 import (
 	"context"
-	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -188,7 +187,7 @@ func WithoutResponseEcho() Option {
 //     proxies the request see the same value;
 //  3. echoes it on the response (unless WithoutResponseEcho);
 //  4. parks it on c.Request().Context(), where middleware.RequestLogger reads
-//     it as the request_id log field and Inject/ClientInterceptor read it to
+//     it as the request_id log field and ClientInterceptor reads it to
 //     forward it onward.
 //
 // Wire it BEFORE middleware.RequestLogger — the logger reads the context value
@@ -235,18 +234,6 @@ func Middleware(opts ...Option) echo.MiddlewareFunc {
 	}
 }
 
-// Inject copies the request id from ctx onto an outbound HTTP request's
-// headers when one is parked, leaving the headers untouched otherwise.
-//
-// This is what keeps one inbound request a single correlated trail across a
-// REST hop to another stack — sale-service's EnsureRequestId middleware reads
-// the header on arrival.
-func Inject(ctx context.Context, header http.Header) {
-	if id := FromContext(ctx); id != "" {
-		header.Set(Header, id)
-	}
-}
-
 // FromGRPCContext returns the request id from incoming gRPC metadata, or ""
 // when it is absent or not Valid. If several values were sent (gRPC permits
 // it), the first wins — the same rule middleware.LocaleFromGRPCContext applies.
@@ -266,8 +253,7 @@ func FromGRPCContext(ctx context.Context) string {
 // parked on the calling context into outgoing gRPC metadata under MetadataKey.
 // With no id on the context, no metadata is added.
 //
-// Attach it with grpc.WithChainUnaryInterceptor, beside
-// middleware.LocaleClientInterceptor, which propagates the locale the same way.
+// grpcopts.NewClient attaches it.
 func ClientInterceptor() grpc.UnaryClientInterceptor {
 	return func(
 		ctx context.Context,
@@ -287,15 +273,9 @@ func ClientInterceptor() grpc.UnaryClientInterceptor {
 // UnaryServerInterceptor returns a UnaryServerInterceptor that moves the
 // request id from incoming metadata onto the handler's context, so a gRPC
 // server participates in the same spine its REST side does: everything below
-// reads it with FromContext and forwards it with Inject or ClientInterceptor.
+// reads it with FromContext and forwards it with ClientInterceptor.
 //
-// Attach it with grpc.ChainUnaryInterceptor, beside
-// middleware.MetricsUnaryServerInterceptor.
-//
-// It does not touch logging. A gRPC server has no equivalent of RequestLogger
-// in this library, so the id lands on the context for readers and forwards, and
-// a handler that wants it on its lines logs it through logger.FromContext after
-// adding the field itself.
+// grpcopts.NewServer attaches it, and puts the id on the request's logger.
 func UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context,

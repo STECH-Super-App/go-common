@@ -450,51 +450,6 @@ func TestRequestLogger_PrefersTheContextOverTheHeader(t *testing.T) {
 	}
 }
 
-func TestInject(t *testing.T) {
-	tests := []struct {
-		name     string
-		ctx      context.Context
-		existing string
-		want     string
-	}{
-		{
-			name: "parked id is injected",
-			ctx:  requestid.IntoContext(context.Background(), testID),
-			want: testID,
-		},
-		{
-			name: "no parked id leaves the headers untouched",
-			ctx:  context.Background(),
-			want: "",
-		},
-		{
-			name:     "a parked id replaces a stale header",
-			ctx:      requestid.IntoContext(context.Background(), testID),
-			existing: "stale",
-			want:     testID,
-		},
-		{
-			name:     "no parked id does not clear an existing header",
-			ctx:      context.Background(),
-			existing: "kept",
-			want:     "kept",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			header := http.Header{}
-			if tc.existing != "" {
-				header.Set(requestid.Header, tc.existing)
-			}
-
-			requestid.Inject(tc.ctx, header)
-
-			assert.Equal(t, tc.want, header.Get(requestid.Header))
-		})
-	}
-}
-
 func TestFromGRPCContext(t *testing.T) {
 	tests := []struct {
 		name string
@@ -616,29 +571,6 @@ func TestUnaryServerInterceptor(t *testing.T) {
 			assert.Equal(t, tc.want, seen)
 		})
 	}
-}
-
-// The gRPC server interceptor and the HTTP middleware must park on the SAME
-// key, or an id that arrives over gRPC is invisible to the REST-side helpers
-// (and to RequestLogger's context read). Two unexported keys in two packages is
-// exactly the bug this package was created to retire.
-func TestGRPCAndHTTPShareOneContextKey(t *testing.T) {
-	var forwarded http.Header
-
-	handler := func(ctx context.Context, _ any) (any, error) {
-		forwarded = http.Header{}
-		requestid.Inject(ctx, forwarded)
-		return nil, nil
-	}
-
-	incoming := metadata.NewIncomingContext(context.Background(),
-		metadata.Pairs(requestid.MetadataKey, testID))
-
-	_, err := requestid.UnaryServerInterceptor()(incoming, nil, &grpc.UnaryServerInfo{}, handler)
-
-	require.NoError(t, err)
-	assert.Equal(t, testID, forwarded.Get(requestid.Header),
-		"an id received over gRPC must be forwardable over REST")
 }
 
 // The alias is load-bearing: api-gateway binds its stamping header to
