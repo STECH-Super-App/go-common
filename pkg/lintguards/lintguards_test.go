@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -412,16 +413,69 @@ func TestDefaultRules_IncludeTheTopicNameRule(t *testing.T) {
 	assert.Contains(t, names, lintguards.TopicNameLiterals().Name)
 }
 
-// The two opt-in rules are not in DefaultRules (a service adds them when its
+// InternalHTTPCalls finds exactly the marked lines of the sample and none of the
+// lines beside them (an import path, a deeper segment, prose).
+func TestScan_InternalHTTPCallsFindsTheMarkedLines(t *testing.T) {
+	lines := markedLines(t, "internal HTTP call")
+	require.Len(t, lines, 6)
+
+	vs, err := lintguards.Scan("testdata/violations", []lintguards.Rule{lintguards.InternalHTTPCalls()}, nil)
+	require.NoError(t, err)
+	got := make([]int, len(vs))
+	for i, v := range vs {
+		got[i] = v.Line
+	}
+	assert.Equal(t, lines, got)
+}
+
+func TestInternalHTTPCalls_RoutesAndAddressesOnly(t *testing.T) {
+	for _, tc := range []struct {
+		literal string
+		want    bool
+	}{
+		{"/internal", true},
+		{"/internal/", true},
+		{"/internal/listings/:id", true},
+		{"/internal/*", true},
+		{"%s/internal/%s", true},
+		{"%v/internal/x", true},
+		{"%s:8093/internal/x", true},
+		{"%s://%s/internal/x", true},
+		{"http://order-service:8093/internal/orders", true},
+		{"ORDER_INTERNAL_URL", true},
+		{"github.com/acme/app/internal/domain", false},
+		{"internal/domain", false},
+		{"./internal/...", false},
+		{"/api/internal", false},
+		{"https://host/api/internal/x", false},
+		{"/internals", false},
+		{"%s/internal x", false},
+		{"sale_internal_url", false},
+		{"INTERNAL_URL_TTL", false},
+	} {
+		t.Run(tc.literal, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, "a.go", "package a\n\nvar _ = "+strconv.Quote(tc.literal)+"\n")
+
+			vs, err := lintguards.Scan(root, []lintguards.Rule{lintguards.InternalHTTPCalls()}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, len(vs) == 1, "%v", vs)
+		})
+	}
+}
+
+// The opt-in rules are not in DefaultRules (a service adds them when its
 // migration is done), and they fire when asked for.
 func TestScan_OptInRulesFireOnTheSampleAndStayOutOfTheDefaults(t *testing.T) {
 	for _, r := range lintguards.DefaultRules() {
 		assert.NotEqual(t, lintguards.LegacyEventHandlers().Name, r.Name)
 		assert.NotEqual(t, lintguards.NoPoolIn("x").Name, r.Name)
+		assert.NotEqual(t, lintguards.InternalHTTPCalls().Name, r.Name)
+		assert.NotEqual(t, lintguards.GRPCServers().Name, r.Name)
 	}
 
 	vs, err := lintguards.Scan("testdata/violations",
-		[]lintguards.Rule{lintguards.LegacyEventHandlers(), lintguards.NoPoolIn("viol")}, nil)
+		[]lintguards.Rule{lintguards.LegacyEventHandlers(), lintguards.NoPoolIn("viol"), lintguards.GRPCServers()}, nil)
 	require.NoError(t, err)
 	var names []string
 	for _, v := range vs {
@@ -429,6 +483,7 @@ func TestScan_OptInRulesFireOnTheSampleAndStayOutOfTheDefaults(t *testing.T) {
 	}
 	assert.Contains(t, names, "legacy event handler form")
 	assert.Contains(t, names, "pool in an event-handler package")
+	assert.Contains(t, names, "hand-built gRPC server")
 
 	// OnlyUnder: the same rule scoped to another directory finds nothing.
 	vs, err = lintguards.Scan("testdata/violations", []lintguards.Rule{lintguards.NoPoolIn("internal/kafka/")}, nil)
